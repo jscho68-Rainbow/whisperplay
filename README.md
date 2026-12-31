@@ -1,23 +1,46 @@
 # WhisperPlay
 
-오프라인 온디바이스 AI(Whisper) 기반 자동 자막 생성 기능을 갖춘 안드로이드 로컬 MP4 동영상 플레이어입니다.
+오프라인 온디바이스 AI(`whisper.cpp`) 기반 자동 자막 생성 기능을 갖춘 안드로이드 로컬 MP4 동영상 플레이어입니다.
 
-## 핵심 기능 (목표)
+## 주요 기능
 
-- **로컬 MP4 재생**: AndroidX Media3 (ExoPlayer) 기반의 부드러운 재생, 탐색, 배속, 자막 오버레이
-- **재생 전 사전 자막 생성 (오프라인)**: 외부 API 없이 스마트폰 기기 내에서 MP4 오디오를 추출하고 `whisper.cpp`로 타임스탬프 자막(`.srt`) 생성
-- **다국어 지원**: 영어, 일본어, 필리핀어(타갈로그어), 태국어, 한국어 등 Whisper 지원 다국어 인식 및 자동 언어 감지
-- **자막 캐싱**: 한 번 생성한 `.srt` 자막을 로컬에 캐싱해 재재생 시 즉시 로드
-- **온디바이스 모델 관리**: 앱 최초 실행 또는 설정 화면에서 원하는 크기의 Whisper 모델(`tiny` / `base` / `small`)을 선택 다운로드
+- **로컬 MP4 재생**: AndroidX Media3 (ExoPlayer) 기반 재생, 탐색, 배속(`0.75x ~ 2.0x`), 자막 켜기/끄기 및 글자 크기 조절
+- **플레이어 제스처**:
+  - **좌/우 더블탭 탐색**: 화면 왼쪽 두 번 터치 시 되감기, 오른쪽 두 번 터치 시 앞으로 건너뛰기 (설정에서 `5초 / 10초 / 15초 / 30초` 지정 가능, 연속 더블탭 누적 지원)
+  - **좌/우 롱 스와이프 영상 전환**: 화면을 오른쪽 방향으로 길게 밀면 이전 동영상, 왼쪽 방향으로 길게 밀면 다음 동영상 재생
+- **재생 전 사전 자막 생성 (100% 오프라인)**: 외부 API 없이 MP4 오디오를 16kHz 모노 PCM으로 추출하고 기기 내 `whisper.cpp`로 `.srt` 자막 생성
+- **다국어 지원**: 자동 감지(`auto`), 영어(`en`), 일본어(`ja`), 필리핀어(`tl`), 태국어(`th`), 한국어(`ko`) 등 다국어 지원
+- **자막 캐싱 & 재생목록 유지**: 생성된 `.srt` 자막과 추가한 영상 목록을 로컬에 저장해 재실행 시 즉시 사용
+- **온디바이스 모델 관리**: 앱 내 설정에서 `tiny / base / small(추천) / medium` 양자화 Whisper 모델 다운로드 및 삭제
 
-## 기술 스택
+## 블럭 기반 모듈 구조
 
-- **Language / UI**: Kotlin, Jetpack Compose (Material 3)
-- **Media Playback**: AndroidX Media3 (ExoPlayer)
-- **Audio Extraction**: Android `MediaExtractor` + `MediaCodec` (16kHz Mono PCM)
-- **On-Device STT**: `whisper.cpp` (Android NDK / CMake / JNI)
-- **Background Processing**: Coroutines + Foreground Service / WorkManager
+자세한 설계와 입출력 경계는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)를 참고하세요.
 
-## 아키텍처
+- `:app` — 진입점, DI 컨테이너, 화면 연결
+- `:core:settings` — DataStore 기반 설정(더블탭 간격, 언어, 모델, 자막 크기) 및 재생목록 영속화
+- `:core:subtitle` — `.srt` 인코딩/디코딩 및 영상별 자막 캐시
+- `:core:audio` — `MediaExtractor` + `MediaCodec` 기반 16kHz 모노 WAV 추출 및 리샘플러
+- `:core:model` — HuggingFace Whisper 양자화 모델 카탈로그 및 HTTP 다운로더
+- `:core:whisper` — `whisper.cpp` (`v1.9.6`) CMake/NDK 네이티브 빌드 및 Kotlin JNI 브릿지
+- `:core:worker` — 오디오 추출 → Whisper 인식 → `.srt` 저장 파이프라인 오케스트레이터
+- `:feature:library` — MP4 파일 추가, 목록, 자막 생성 상태 배너, 설정/모델 관리 시트
+- `:feature:player` — Media3 ExoPlayer UI 및 더블탭/롱 스와이프 제스처 엔진
 
-블럭 기반(Modular Block-Based) 설계 원칙을 따릅니다. 자세한 블럭 구조와 인터페이스는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)를 참고하세요.
+## 빌드 방법
+
+```bash
+git clone --recursive https://github.com/jscho68-Rainbow/whisperplay.git
+cd whisperplay
+```
+
+1. Android SDK (`compileSdk 35`), NDK (`27.3.13750724`), CMake (`3.22.1`)가 설치되어 있어야 합니다.
+2. `local.properties`에 `sdk.dir` 경로를 지정합니다. (Windows에서는 한글 경로 문제를 피하기 위해 `C:\Android\Sdk` 같은 영문 경로를 권장합니다.)
+3. 테스트 및 디버그 APK 빌드:
+
+```bash
+./gradlew testDebugUnitTest
+./gradlew :app:assembleDebug
+```
+
+빌드된 APK는 `app/build/outputs/apk/debug/app-debug.apk`에 생성됩니다.

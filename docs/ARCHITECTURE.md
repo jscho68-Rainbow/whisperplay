@@ -53,11 +53,19 @@ WhisperPlay는 **블럭 코딩(Block-Based Modular Architecture)** 원칙에 따
 
 ### Block 6: `feature:player` — MP4 동영상 플레이어 (Media3 ExoPlayer)
 - **책임**: MP4 재생, 생성된 `.srt` 자막 연결(`MediaItem.SubtitleConfiguration`), 자막 켜기/끄기·글자 크기 조절·재생 속도 및 탐색 컨트롤 제공
-- **입력**: `videoUri: Uri`, `subtitleFile: File?`
-- **출력**: 재생 UI 및 플레이어 상태
+- **제스처 인터랙션**:
+  - **좌/우 더블탭 탐색**: 화면 왼쪽 두 번 터치 시 설정된 간격(예: 5초/10초/15초/30초)만큼 되감기, 오른쪽 두 번 터치 시 앞으로 건너뛰기 (+ 시각적 피드백 오버레이)
+  - **좌/우 롱 스와이프 영상 전환**: 화면을 오른쪽 방향으로 길게 밀면 이전 동영상 재생, 왼쪽 방향으로 길게 밀면 다음 동영상 재생 (+ 임계치 기반 오동작 방지 및 방향 안내 오버레이)
+- **입력**: `playlist: List<VideoItem>`, `initialIndex: Int`, `subtitleFile: File?`, `playerSettings: PlayerSettings`
+- **출력**: 재생 UI, 현재 재생 인덱스 변경 및 플레이어 상태
 
-### Block 7: `core:worker` — 백그라운드 자막 생성 오케스트레이터
-- **책임**: `Block 2(추출) → Block 3(STT) → Block 5(SRT 저장)` 파이프라인을 `ForegroundService` 또는 `WorkManager`에서 안정적으로 실행하고 취소/진행률 알림 관리
+### Block 7: `core:settings` — 앱 및 플레이어 설정 저장소
+- **책임**: DataStore(Preferences) 기반으로 더블탭 탐색 간격(5초/10초/15초/30초, 기본 10초), 기본 STT 언어(`auto`, `en`, `ja`, `tl`, `th`, `ko` 등), 기본 Whisper 모델 ID, 자막 글자 크기 등 사용자 설정 영속화
+- **입력**: 설정 변경 액션
+- **출력**: `Flow<AppSettings>`
+
+### Block 8: `core:worker` — 백그라운드 자막 생성 오케스트레이터
+- **책임**: `Block 2(추출) → Block 3(STT) → Block 5(SRT 저장)` 파이프라인을 `ForegroundService` 또는 코루틴 스코프에서 안정적으로 실행하고 취소/진행률 알림 관리
 - **입력**: `SubtitleJobRequest(videoUri, modelId, languageCode)`
 - **출력**: `StateFlow<SubtitleJobState>` (`Idle`, `Extracting`, `Transcribing`, `Completed`, `Error`)
 
@@ -65,7 +73,7 @@ WhisperPlay는 **블럭 코딩(Block-Based Modular Architecture)** 원칙에 따
 
 ## 단계별 구현 마일스톤
 
-1. **Milestone 1 (프로젝트 골격 & 기본 플레이어)**: Gradle/Compose/Media3 프로젝트 초기화, `Block 1` + `Block 6` (로컬 MP4 재생 + 수동/샘플 `.srt` 표시)
+1. **Milestone 1 (프로젝트 골격 & 제스처 플레이어)**: Gradle/Compose/Media3 프로젝트 초기화, `Block 1` (`feature:library`) + `Block 6` (`feature:player`, 더블탭 탐색 & 롱 스와이프 이전/다음 영상 전환 포함) + `Block 7` (`core:settings`)
 2. **Milestone 2 (오디오 추출 & SRT 캐시)**: `Block 2` (`core:audio`) + `Block 5` (`core:subtitle`) 구현 및 단위 테스트
-3. **Milestone 3 (온디바이스 Whisper 연동)**: Android NDK/CMake 설정, `Block 3` (`core:whisper` JNI) + `Block 4` (`core:model`) 구현
-4. **Milestone 4 (파이프라인 통합 & UI 완성)**: `Block 7` (`core:worker`) 연결, 언어 선택(자동/영어/일본어/필리핀어/태국어 등), 진행률 UI, 최종 검증
+3. **Milestone 3 (온디바이스 Whisper 연동)**: Android NDK/CMake 설정, `Block 3` (`core:whisper` JNI + `whisper.cpp`) + `Block 4` (`core:model`) 구현
+4. **Milestone 4 (파이프라인 통합 & 최종 검증)**: `Block 8` (`core:worker`) 연결, 언어 선택(자동/영어/일본어/필리핀어/태국어 등), 진행률 UI, 전체 APK 빌드 및 마일스톤 검증
