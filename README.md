@@ -43,4 +43,4 @@ cd whisperplay
 ./gradlew :app:assembleDebug
 ```
 
-빌드된 APK는 `app/build/outputs/apk/debug/app-debug.apk`에 생성됩니다.
+빌드된 APK는 `app/build/outputs/apk/debug/WhisperPlay.apk`에 생성됩니다. (수정 버전 업데이트 시 `WhisperPlay-v1.1.apk` 형태로 버전이 자동 반영됩니다.)

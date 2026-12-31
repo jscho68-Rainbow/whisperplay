@@ -1,8 +1,15 @@
+import com.android.build.gradle.internal.api.BaseVariantOutputImpl
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+val appVersionCode = 1
+val appVersionName = "1.0"
+val resolvedAppName = if (appVersionCode == 1) "WhisperPlay" else "WhisperPlay v$appVersionName"
+val resolvedApkBaseName = if (appVersionCode == 1) "WhisperPlay" else "WhisperPlay-v$appVersionName"
 
 android {
     namespace = "com.whisperplay.app"
@@ -12,12 +19,25 @@ android {
         applicationId = "com.whisperplay.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        resValue("string", "app_name", resolvedAppName)
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    applicationVariants.all {
+        val isRelease = buildType.name == "release"
+        outputs.all {
+            (this as BaseVariantOutputImpl).outputFileName = if (isRelease) {
+                "$resolvedApkBaseName-release.apk"
+            } else {
+                "$resolvedApkBaseName.apk"
+            }
         }
     }
 
