@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whisperplay.core.model.ModelDownloadState
 import com.whisperplay.core.settings.AppSettings
@@ -41,16 +41,40 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private data class IncomingExternalRequest(
+    val uri: Uri,
+    val token: Long = System.nanoTime(),
+)
+
 class MainActivity : ComponentActivity() {
+    private var incomingExternalRequest by mutableStateOf<IncomingExternalRequest?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            ExternalVideoIntentParser.extractVideoUri(intent)?.let { uri ->
+                incomingExternalRequest = IncomingExternalRequest(uri)
+            }
+        }
         val container = (application as WhisperPlayApplication).container
 
         setContent {
             WhisperPlayTheme {
-                WhisperPlayRoot(container = container)
+                WhisperPlayRoot(
+                    container = container,
+                    incomingExternalRequest = incomingExternalRequest,
+                    onConsumeIncomingRequest = { incomingExternalRequest = null },
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        ExternalVideoIntentParser.extractVideoUri(intent)?.let { uri ->
+            incomingExternalRequest = IncomingExternalRequest(uri)
         }
     }
 }
@@ -62,25 +86,35 @@ private fun WhisperPlayTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun WhisperPlayRoot(container: AppContainer) {
+private fun WhisperPlayRoot(
+    container: AppContainer,
+    incomingExternalRequest: IncomingExternalRequest?,
+    onConsumeIncomingRequest: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(
         initialValue = AppSettings(),
     )
-    val savedUriStrings by container.settingsRepository.savedVideoUrisFlow.collectAsStateWithLifecycle(
-        initialValue = emptyList(),
+    val savedUriStringsState by container.settingsRepository.savedVideoUrisFlow.collectAsStateWithLifecycle(
+        initialValue = null,
     )
-    val savedFolderTreeStrings by container.settingsRepository.savedFolderTreeUrisFlow.collectAsStateWithLifecycle(
-        initialValue = emptyList(),
+    val savedFolderTreeStringsState by container.settingsRepository.savedFolderTreeUrisFlow.collectAsStateWithLifecycle(
+        initialValue = null,
     )
+    val savedUriStrings = savedUriStringsState.orEmpty()
+    val savedFolderTreeStrings = savedFolderTreeStringsState.orEmpty()
     val subtitleJobState by container.subtitleOrchestrator.state.collectAsStateWithLifecycle()
     val queuedVideoKeys by container.subtitleOrchestrator.queuedVideoKeys.collectAsStateWithLifecycle()
 
     var videos by remember { mutableStateOf<List<LibraryVideoItem>>(emptyList()) }
     var linkedFolders by remember { mutableStateOf<List<LinkedFolder>>(emptyList()) }
+    var initialLibraryLoaded by remember { mutableStateOf(false) }
+
     var playingIndex by remember { mutableStateOf<Int?>(null) }
+    var standaloneExternalVideo by remember { mutableStateOf<LibraryVideoItem?>(null) }
+
     var installedModelIds by remember { mutableStateOf(container.modelManager.installedModelIds()) }
     var downloadState by remember { mutableStateOf<ModelDownloadState>(ModelDownloadState.Idle) }
     var activeDownloadJob by remember { mutableStateOf<Job?>(null) }
@@ -95,16 +129,33 @@ private fun WhisperPlayRoot(container: AppContainer) {
         }
     }
 
-    // Restore linked folders + individual files and rescan sibling .srt files when jobs finish
-    LaunchedEffect(savedFolderTreeStrings, savedUriStrings, subtitleJobState) {
+    fun startSubtitleGeneration(request: SubtitleJobRequest) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingSubtitleRequest = request
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            SubtitleForegroundService.enqueue(context, request)
+        }
+    }
+
+    // Wait until DataStore emits real saved folders & files before marking initialLibraryLoaded
+    LaunchedEffect(savedFolderTreeStringsState, savedUriStringsState, subtitleJobState) {
+        val foldersData = savedFolderTreeStringsState ?: return@LaunchedEffect
+        val filesData = savedUriStringsState ?: return@LaunchedEffect
+
         val (folders, mergedVideos) = withContext(Dispatchers.IO) {
-            val resolvedFolders = savedFolderTreeStrings.map { treeStr ->
+            val resolvedFolders = foldersData.map { treeStr ->
                 VideoMetadataResolver.resolveFolder(context, Uri.parse(treeStr))
             }
-            val folderVideos = savedFolderTreeStrings.flatMap { treeStr ->
+            val folderVideos = foldersData.flatMap { treeStr ->
                 VideoMetadataResolver.scanFolder(context, Uri.parse(treeStr), container.subtitleCache)
             }
-            val singleVideos = savedUriStrings.map { uriStr ->
+            val singleVideos = filesData.map { uriStr ->
                 VideoMetadataResolver.fromUri(context, Uri.parse(uriStr), container.subtitleCache)
             }
             val seen = HashSet<String>()
@@ -117,6 +168,48 @@ private fun WhisperPlayRoot(container: AppContainer) {
         }
         linkedFolders = folders
         videos = mergedVideos
+        initialLibraryLoaded = true
+
+        // Refresh standalone external video subtitle flag if generation completed for it
+        val ext = standaloneExternalVideo
+        if (ext != null) {
+            standaloneExternalVideo = ext.copy(
+                hasSubtitle = container.subtitleCache.hasSubtitle(ext.key) || ext.siblingSrtUri != null,
+            )
+        }
+    }
+
+    // Handle videos opened from external file managers (Samsung My Files, Google Files, etc.)
+    LaunchedEffect(incomingExternalRequest?.token, initialLibraryLoaded) {
+        val request = incomingExternalRequest ?: return@LaunchedEffect
+        if (!initialLibraryLoaded) return@LaunchedEffect
+
+        val resolved = withContext(Dispatchers.IO) {
+            VideoMetadataResolver.fromUri(context, request.uri, container.subtitleCache)
+        }
+        val matchedIndex = ExternalVideoIntentParser.findMatchingPlaylistIndex(
+            incoming = ExternalVideoMatchCandidate(
+                uriString = resolved.uri.toString(),
+                displayName = resolved.displayName,
+                fileSizeBytes = resolved.fileSizeBytes,
+            ),
+            playlist = videos.map {
+                ExternalVideoMatchCandidate(
+                    uriString = it.uri.toString(),
+                    displayName = it.displayName,
+                    fileSizeBytes = it.fileSizeBytes,
+                )
+            },
+        )
+
+        if (matchedIndex != null) {
+            standaloneExternalVideo = null
+            playingIndex = matchedIndex
+        } else {
+            playingIndex = null
+            standaloneExternalVideo = resolved
+        }
+        onConsumeIncomingRequest()
     }
 
     val openFolderLauncher = rememberLauncherForActivityResult(
@@ -152,8 +245,38 @@ private fun WhisperPlayRoot(container: AppContainer) {
         scope.launch { container.settingsRepository.setSavedVideoUris(merged) }
     }
 
+    val activeExternal = standaloneExternalVideo
     val activePlayingIndex = playingIndex
-    if (activePlayingIndex != null && videos.isNotEmpty()) {
+
+    if (activeExternal != null) {
+        BackHandler { standaloneExternalVideo = null }
+        val playable = PlayableVideo(
+            key = activeExternal.key,
+            uri = activeExternal.uri,
+            title = activeExternal.displayName,
+            srtFile = container.subtitleCache.getCachedSrt(activeExternal.key),
+            srtUri = activeExternal.siblingSrtUri,
+        )
+        PlayerScreen(
+            playlist = listOf(playable),
+            currentIndex = 0,
+            settings = settings,
+            onSelectIndex = {},
+            onBack = { standaloneExternalVideo = null },
+            onRequestGenerateSubtitle = { target ->
+                startSubtitleGeneration(
+                    SubtitleJobRequest(
+                        videoUriString = target.uri.toString(),
+                        videoKey = target.key,
+                        videoTitle = target.title,
+                        modelId = settings.selectedModelId,
+                        languageCode = settings.defaultLanguageCode,
+                        parentTreeUriString = activeExternal.parentTreeUri?.toString(),
+                    ),
+                )
+            },
+        )
+    } else if (activePlayingIndex != null && videos.isNotEmpty()) {
         BackHandler { playingIndex = null }
         val playlist = videos.map { item ->
             PlayableVideo(
@@ -164,12 +287,26 @@ private fun WhisperPlayRoot(container: AppContainer) {
                 srtUri = item.siblingSrtUri,
             )
         }
+        val safeIndex = activePlayingIndex.coerceIn(0, playlist.lastIndex)
         PlayerScreen(
             playlist = playlist,
-            currentIndex = activePlayingIndex.coerceIn(0, playlist.lastIndex),
+            currentIndex = safeIndex,
             settings = settings,
             onSelectIndex = { newIdx -> playingIndex = newIdx },
             onBack = { playingIndex = null },
+            onRequestGenerateSubtitle = { target ->
+                val matchingItem = videos.firstOrNull { it.key == target.key }
+                startSubtitleGeneration(
+                    SubtitleJobRequest(
+                        videoUriString = target.uri.toString(),
+                        videoKey = target.key,
+                        videoTitle = target.title,
+                        modelId = settings.selectedModelId,
+                        languageCode = settings.defaultLanguageCode,
+                        parentTreeUriString = matchingItem?.parentTreeUri?.toString(),
+                    ),
+                )
+            },
         )
     } else {
         LibraryScreen(
@@ -203,25 +340,16 @@ private fun WhisperPlayRoot(container: AppContainer) {
             },
             onPlayVideo = { index -> playingIndex = index },
             onGenerateSubtitle = { video ->
-                val request = SubtitleJobRequest(
-                    videoUriString = video.uri.toString(),
-                    videoKey = video.key,
-                    videoTitle = video.displayName,
-                    modelId = settings.selectedModelId,
-                    languageCode = settings.defaultLanguageCode,
-                    parentTreeUriString = video.parentTreeUri?.toString(),
+                startSubtitleGeneration(
+                    SubtitleJobRequest(
+                        videoUriString = video.uri.toString(),
+                        videoKey = video.key,
+                        videoTitle = video.displayName,
+                        modelId = settings.selectedModelId,
+                        languageCode = settings.defaultLanguageCode,
+                        parentTreeUriString = video.parentTreeUri?.toString(),
+                    ),
                 )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.POST_NOTIFICATIONS,
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    pendingSubtitleRequest = request
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    SubtitleForegroundService.enqueue(context, request)
-                }
             },
             onCancelSubtitleJob = { SubtitleForegroundService.cancelAll(context) },
             onDismissJobStatus = { container.subtitleOrchestrator.resetIfFinished() },

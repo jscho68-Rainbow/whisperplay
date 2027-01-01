@@ -107,6 +107,7 @@ fun PlayerScreen(
     settings: AppSettings,
     onSelectIndex: (Int) -> Unit,
     onBack: () -> Unit,
+    onRequestGenerateSubtitle: ((PlayableVideo) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -530,7 +531,12 @@ fun PlayerScreen(
                     IconButton(
                         onClick = {
                             if (parsedSubtitles.isEmpty()) {
-                                boundaryToastMessage = "생성된 자막이 없습니다. 목록에서 자막 생성을 실행해 주세요."
+                                if (onRequestGenerateSubtitle != null) {
+                                    onRequestGenerateSubtitle(currentVideo)
+                                    boundaryToastMessage = "백그라운드에서 자막 생성을 시작했습니다. 완료 시 자동 표시됩니다."
+                                } else {
+                                    boundaryToastMessage = "생성된 자막이 없습니다. 목록에서 자막 생성을 실행해 주세요."
+                                }
                             } else {
                                 subtitlesEnabled = !subtitlesEnabled
                             }
