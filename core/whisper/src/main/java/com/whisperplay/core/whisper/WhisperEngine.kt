@@ -65,7 +65,9 @@ class WhisperCppEngine : WhisperEngine {
             ensureContextLoaded(modelFile)
 
             val segments = mutableListOf<SubtitleSegment>()
-            val threads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
+            // Target performance cores on big.LITTLE mobile CPUs (4 threads avoids LITTLE-core stalls)
+            val cpuCores = Runtime.getRuntime().availableProcessors()
+            val threads = if (cpuCores >= 6) 4 else (cpuCores - 1).coerceIn(2, 4)
 
             val callback = object : WhisperNativeCallback {
                 override fun onProgress(percent: Int) {

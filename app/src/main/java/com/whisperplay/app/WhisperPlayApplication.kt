@@ -8,7 +8,9 @@ import com.whisperplay.core.model.ModelManager
 import com.whisperplay.core.settings.DataStoreSettingsRepository
 import com.whisperplay.core.settings.SettingsRepository
 import com.whisperplay.core.subtitle.FileSubtitleCache
+import com.whisperplay.core.subtitle.MediaStoreSubtitleExporter
 import com.whisperplay.core.subtitle.SubtitleCache
+import com.whisperplay.core.subtitle.SubtitleExporter
 import com.whisperplay.core.whisper.WhisperCppEngine
 import com.whisperplay.core.whisper.WhisperEngine
 import com.whisperplay.core.worker.SubtitleGenerationOrchestrator
@@ -17,6 +19,7 @@ import java.io.File
 class AppContainer(application: Application) {
     val settingsRepository: SettingsRepository = DataStoreSettingsRepository(application)
     val subtitleCache: SubtitleCache = FileSubtitleCache(File(application.filesDir, "subtitles"))
+    val subtitleExporter: SubtitleExporter = MediaStoreSubtitleExporter(application)
     val modelManager: ModelManager = HttpModelManager(File(application.filesDir, "models"))
     val audioExtractor: AudioExtractor = MediaCodecAudioExtractor(application)
     val whisperEngine: WhisperEngine = WhisperCppEngine()
@@ -26,6 +29,7 @@ class AppContainer(application: Application) {
         whisperEngine = whisperEngine,
         subtitleCache = subtitleCache,
         tempDir = File(application.cacheDir, "whisper_audio_tmp"),
+        subtitleExporter = subtitleExporter,
     )
 }
 

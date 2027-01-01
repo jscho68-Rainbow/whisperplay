@@ -1,8 +1,12 @@
 package com.whisperplay.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -66,12 +70,23 @@ private fun WhisperPlayRoot(container: AppContainer) {
         initialValue = emptyList(),
     )
     val subtitleJobState by container.subtitleOrchestrator.state.collectAsStateWithLifecycle()
+    val queuedVideoKeys by container.subtitleOrchestrator.queuedVideoKeys.collectAsStateWithLifecycle()
 
     var videos by remember { mutableStateOf<List<LibraryVideoItem>>(emptyList()) }
     var playingIndex by remember { mutableStateOf<Int?>(null) }
     var installedModelIds by remember { mutableStateOf(container.modelManager.installedModelIds()) }
     var downloadState by remember { mutableStateOf<ModelDownloadState>(ModelDownloadState.Idle) }
     var activeDownloadJob by remember { mutableStateOf<Job?>(null) }
+    var pendingSubtitleRequest by remember { mutableStateOf<SubtitleJobRequest?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        pendingSubtitleRequest?.let { req ->
+            SubtitleForegroundService.enqueue(context, req)
+            pendingSubtitleRequest = null
+        }
+    }
 
     // Restore persisted playlist URIs and sync subtitle cache flags
     LaunchedEffect(savedUriStrings, subtitleJobState) {
@@ -124,22 +139,36 @@ private fun WhisperPlayRoot(container: AppContainer) {
             installedModelIds = installedModelIds,
             modelDownloadState = downloadState,
             subtitleJobState = subtitleJobState,
+            queuedVideoKeys = queuedVideoKeys,
+            onReadSubtitleText = { video ->
+                container.subtitleCache.getCachedSrt(video.key)
+                    ?.let { file -> runCatching { file.readText(Charsets.UTF_8) }.getOrNull() }
+            },
             onPickVideos = {
                 openVideosLauncher.launch(arrayOf("video/mp4", "video/*"))
             },
             onPlayVideo = { index -> playingIndex = index },
             onGenerateSubtitle = { video ->
-                container.subtitleOrchestrator.start(
-                    SubtitleJobRequest(
-                        videoUriString = video.uri.toString(),
-                        videoKey = video.key,
-                        videoTitle = video.displayName,
-                        modelId = settings.selectedModelId,
-                        languageCode = settings.defaultLanguageCode,
-                    ),
+                val request = SubtitleJobRequest(
+                    videoUriString = video.uri.toString(),
+                    videoKey = video.key,
+                    videoTitle = video.displayName,
+                    modelId = settings.selectedModelId,
+                    languageCode = settings.defaultLanguageCode,
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingSubtitleRequest = request
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    SubtitleForegroundService.enqueue(context, request)
+                }
             },
-            onCancelSubtitleJob = { container.subtitleOrchestrator.cancel() },
+            onCancelSubtitleJob = { SubtitleForegroundService.cancelAll(context) },
             onDismissJobStatus = { container.subtitleOrchestrator.resetIfFinished() },
             onRemoveVideo = { target ->
                 val remaining = savedUriStrings.filterNot { it == target.uri.toString() }

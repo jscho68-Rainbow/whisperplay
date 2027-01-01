@@ -1,7 +1,7 @@
 package com.whisperplay.feature.player
 
 import android.net.Uri
-import android.util.TypedValue
+import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -60,21 +60,25 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.whisperplay.core.settings.AppSettings
+import com.whisperplay.core.subtitle.SrtCodec
+import com.whisperplay.core.subtitle.SubtitleSegment
+import com.whisperplay.core.subtitle.SubtitleTimeline
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -132,6 +136,7 @@ fun PlayerScreen(
     var subtitlesEnabled by remember(settings.subtitlesEnabledByDefault) {
         mutableStateOf(settings.subtitlesEnabledByDefault)
     }
+    var parsedSubtitles by remember { mutableStateOf<List<SubtitleSegment>>(emptyList()) }
     var speedIndex by remember { mutableIntStateOf(1) } // 1.0x
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
@@ -166,19 +171,18 @@ fun PlayerScreen(
         }
     }
 
-    // Load current video & optional SRT subtitle track
+    // Load current video and parse local SRT subtitles directly for guaranteed Compose rendering
     LaunchedEffect(currentVideo.uri, currentVideo.srtFile?.absolutePath, currentVideo.srtFile?.lastModified()) {
-        val builder = MediaItem.Builder().setUri(currentVideo.uri)
         val srt = currentVideo.srtFile
-        if (srt != null && srt.exists() && srt.length() > 0L) {
-            val subtitleConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(srt))
-                .setMimeType(MimeTypes.APPLICATION_SUBRIP)
-                .setLanguage("und")
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
-            builder.setSubtitleConfigurations(listOf(subtitleConfig))
+        parsedSubtitles = if (srt != null && srt.exists() && srt.length() > 0L) {
+            withContext(Dispatchers.IO) {
+                runCatching { SrtCodec.decode(srt.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+            }
+        } else {
+            emptyList()
         }
-        exoPlayer.setMediaItem(builder.build())
+
+        exoPlayer.setMediaItem(MediaItem.fromUri(currentVideo.uri))
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
         currentPositionMs = 0L
@@ -186,20 +190,12 @@ fun PlayerScreen(
         controlsHideToken++
     }
 
-    // Apply subtitle track enable/disable
-    LaunchedEffect(subtitlesEnabled) {
-        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-            .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
-            .build()
-    }
-
     // Apply playback speed
     LaunchedEffect(speedIndex) {
         exoPlayer.playbackParameters = PlaybackParameters(PLAYBACK_SPEEDS[speedIndex])
     }
 
-    // Poll playback position
+    // Poll playback position at 100ms for crisp subtitle sync
     LaunchedEffect(exoPlayer) {
         while (true) {
             if (!isScrubbing) {
@@ -207,7 +203,7 @@ fun PlayerScreen(
                 val d = exoPlayer.duration
                 if (d > 0L) durationMs = d
             }
-            delay(250L)
+            delay(100L)
         }
     }
 
@@ -344,44 +340,60 @@ fun PlayerScreen(
                 )
             },
     ) {
-        // Native Media3 Video + Subtitle Surface
+        // Native Media3 Video Surface (subtitles rendered by guaranteed Compose overlay below)
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
                     player = exoPlayer
+                    subtitleView?.visibility = View.GONE
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-                    subtitleView?.apply {
-                        setStyle(
-                            CaptionStyleCompat(
-                                android.graphics.Color.WHITE,
-                                android.graphics.Color.argb(170, 0, 0, 0),
-                                android.graphics.Color.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                                android.graphics.Color.BLACK,
-                                null,
-                            ),
-                        )
-                        setFixedTextSize(
-                            TypedValue.COMPLEX_UNIT_SP,
-                            settings.subtitleFontSizeSp.toFloat(),
-                        )
-                    }
                 }
             },
             update = { view ->
                 view.player = exoPlayer
                 view.keepScreenOn = isPlaying
-                view.subtitleView?.setFixedTextSize(
-                    TypedValue.COMPLEX_UNIT_SP,
-                    settings.subtitleFontSizeSp.toFloat(),
-                )
+                view.subtitleView?.visibility = View.GONE
             },
         )
+
+        // Guaranteed Compose Subtitle Overlay synced to playback position
+        val activeSubtitleText = if (subtitlesEnabled) {
+            SubtitleTimeline.findActiveText(parsedSubtitles, currentPositionMs)
+        } else {
+            null
+        }
+        if (!activeSubtitleText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = 20.dp,
+                        end = 20.dp,
+                        bottom = if (showControls) 104.dp else 32.dp,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.74f),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = activeSubtitleText,
+                        color = Color.White,
+                        fontSize = settings.subtitleFontSizeSp.sp,
+                        lineHeight = (settings.subtitleFontSizeSp * 1.35f).sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
 
         // Left / Right Double-Tap Seek Visual Feedback
         DoubleTapOverlay(
@@ -501,18 +513,22 @@ fun PlayerScreen(
                     }
                     IconButton(
                         onClick = {
-                            subtitlesEnabled = !subtitlesEnabled
+                            if (parsedSubtitles.isEmpty()) {
+                                boundaryToastMessage = "생성된 자막이 없습니다. 목록에서 자막 생성을 실행해 주세요."
+                            } else {
+                                subtitlesEnabled = !subtitlesEnabled
+                            }
                             controlsHideToken++
                         },
                     ) {
                         Icon(
-                            imageVector = if (subtitlesEnabled) {
+                            imageVector = if (subtitlesEnabled && parsedSubtitles.isNotEmpty()) {
                                 Icons.Default.ClosedCaption
                             } else {
                                 Icons.Default.ClosedCaptionDisabled
                             },
                             contentDescription = "자막 토글",
-                            tint = if (currentVideo.srtFile != null && subtitlesEnabled) {
+                            tint = if (parsedSubtitles.isNotEmpty() && subtitlesEnabled) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 Color.White.copy(alpha = 0.7f)

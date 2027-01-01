@@ -23,10 +23,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -72,6 +74,8 @@ fun LibraryScreen(
     installedModelIds: Set<String>,
     modelDownloadState: ModelDownloadState,
     subtitleJobState: SubtitleJobState,
+    queuedVideoKeys: Set<String> = emptySet(),
+    onReadSubtitleText: (LibraryVideoItem) -> String? = { null },
     onPickVideos: () -> Unit,
     onPlayVideo: (Int) -> Unit,
     onGenerateSubtitle: (LibraryVideoItem) -> Unit,
@@ -88,6 +92,7 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var previewSubtitleDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     val activeModelInstalled = installedModelIds.contains(settings.selectedModelId)
 
     Scaffold(
@@ -214,17 +219,61 @@ fun LibraryScreen(
                             is SubtitleJobState.Transcribing -> subtitleJobState.videoKey == video.key
                             else -> false
                         }
+                        val isQueued = video.key in queuedVideoKeys
                         VideoCard(
                             video = video,
                             isGenerating = isBusy,
+                            isQueued = isQueued,
                             onPlay = { onPlayVideo(index) },
                             onGenerateSubtitle = { onGenerateSubtitle(video) },
+                            onPreviewSubtitle = {
+                                val text = onReadSubtitleText(video) ?: "(자막 내용이 비어 있습니다)"
+                                previewSubtitleDialog = video.displayName to text
+                            },
                             onRemove = { onRemoveVideo(video) },
                         )
                     }
                 }
             }
         }
+    }
+
+    if (previewSubtitleDialog != null) {
+        val (title, srtContent) = previewSubtitleDialog!!
+        AlertDialog(
+            onDismissRequest = { previewSubtitleDialog = null },
+            title = {
+                Text(
+                    text = "자막 미리보기 · $title",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = "저장 위치: 내장 메모리 / Documents / WhisperPlay",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = srtContent,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { previewSubtitleDialog = null }) {
+                    Text("닫기")
+                }
+            },
+        )
     }
 
     if (showSettingsSheet) {
@@ -252,8 +301,10 @@ fun LibraryScreen(
 private fun VideoCard(
     video: LibraryVideoItem,
     isGenerating: Boolean,
+    isQueued: Boolean,
     onPlay: () -> Unit,
     onGenerateSubtitle: () -> Unit,
+    onPreviewSubtitle: () -> Unit,
     onRemove: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -277,16 +328,30 @@ private fun VideoCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val sizeText = video.fileSizeBytes?.let { formatBytes(it) } ?: "크기 확인 중"
-                    val subStatus = if (video.hasSubtitle) "자막 준비됨 (.srt)" else "자막 없음"
+                    val subStatus = when {
+                        isGenerating -> "백그라운드 자막 생성 중..."
+                        isQueued -> "자막 생성 대기 중"
+                        video.hasSubtitle -> "자막 준비됨 (Documents/WhisperPlay)"
+                        else -> "자막 없음"
+                    }
                     Text(
                         text = "$sizeText · $subStatus",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (video.hasSubtitle) {
+                        color = if (video.hasSubtitle || isGenerating) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
+                }
+                if (video.hasSubtitle) {
+                    IconButton(onClick = onPreviewSubtitle) {
+                        Icon(
+                            imageVector = Icons.Default.Description,
+                            contentDescription = "자막 미리보기",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
                 IconButton(onClick = onRemove) {
                     Icon(
@@ -312,7 +377,7 @@ private fun VideoCard(
                 }
                 OutlinedButton(
                     onClick = onGenerateSubtitle,
-                    enabled = !isGenerating,
+                    enabled = !isGenerating && !isQueued,
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Default.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -320,6 +385,7 @@ private fun VideoCard(
                     Text(
                         when {
                             isGenerating -> "생성 중..."
+                            isQueued -> "대기 중..."
                             video.hasSubtitle -> "자막 재생성"
                             else -> "자막 생성"
                         },
@@ -352,12 +418,13 @@ private fun SubtitleJobBanner(
         Column(modifier = Modifier.padding(14.dp)) {
             when (state) {
                 is SubtitleJobState.ExtractingAudio -> {
+                    val queueTag = if (state.queuedCount > 0) " (대기 ${state.queuedCount}개)" else ""
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "오디오 추출 중 (${(state.progress * 100).toInt()}%) · ${state.videoTitle}",
+                            text = "오디오 추출 중 (${(state.progress * 100).toInt()}%)$queueTag · ${state.videoTitle}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f),
@@ -370,15 +437,22 @@ private fun SubtitleJobBanner(
                         progress = { state.progress.coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "백그라운드 실행 중 — 화면을 꺼도 작업이 계속됩니다.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 is SubtitleJobState.Transcribing -> {
+                    val queueTag = if (state.queuedCount > 0) " (대기 ${state.queuedCount}개)" else ""
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Whisper 자막 인식 중 (${state.progressPercent}%) · ${state.videoTitle}",
+                            text = "Whisper 자막 인식 중 (${state.progressPercent}%)$queueTag · ${state.videoTitle}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f),
@@ -391,6 +465,12 @@ private fun SubtitleJobBanner(
                         progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "백그라운드 실행 중 — 다른 앱을 사용해도 알림바에서 진행률을 확인할 수 있습니다.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 is SubtitleJobState.Completed -> {
@@ -400,13 +480,21 @@ private fun SubtitleJobBanner(
                     ) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "자막 생성 완료 (${state.segmentCount}개 구간) · ${state.videoTitle}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "자막 생성 완료 (${state.segmentCount}개 구간) · ${state.videoTitle}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!state.exportedPath.isNullOrBlank()) {
+                                Text(
+                                    text = "내 파일 저장됨: ${state.exportedPath}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Default.Close, contentDescription = "닫기")
                         }

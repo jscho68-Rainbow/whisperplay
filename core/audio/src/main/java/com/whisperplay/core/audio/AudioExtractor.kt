@@ -1,6 +1,7 @@
 package com.whisperplay.core.audio
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -59,6 +60,7 @@ class MediaCodecAudioExtractor(
 
             var currentSampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var currentChannels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var currentPcmEncoding = AudioFormat.ENCODING_PCM_16BIT
             var resampler = PcmDownmixResampler(
                 inputSampleRate = currentSampleRate,
                 channelCount = currentChannels,
@@ -113,11 +115,8 @@ class MediaCodecAudioExtractor(
                             if (outBuf != null && bufferInfo.size > 0) {
                                 outBuf.position(bufferInfo.offset)
                                 outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                val shortCount = bufferInfo.size / 2
-                                val pcmShorts = ShortArray(shortCount)
-                                outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcmShorts)
-
-                                val resampled = resampler.process(pcmShorts, shortCount)
+                                val pcmShorts = decodePcmShorts(outBuf, bufferInfo.size, currentPcmEncoding)
+                                val resampled = resampler.process(pcmShorts, pcmShorts.size)
                                 writer.writeSamples(resampled)
                                 writtenSamples = writer.writtenSampleCount
                             }
@@ -145,6 +144,9 @@ class MediaCodecAudioExtractor(
                                 outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                             } else {
                                 currentChannels
+                            }
+                            if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                currentPcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
                             }
                             if (newRate != currentSampleRate || newChannels != currentChannels) {
                                 currentSampleRate = newRate
@@ -177,6 +179,27 @@ class MediaCodecAudioExtractor(
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { extractor.release() }
+        }
+    }
+
+    private fun decodePcmShorts(
+        outBuf: java.nio.ByteBuffer,
+        byteCount: Int,
+        pcmEncoding: Int,
+    ): ShortArray {
+        val ordered = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
+        return if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+            val floatCount = byteCount / 4
+            val floats = FloatArray(floatCount)
+            ordered.asFloatBuffer().get(floats)
+            ShortArray(floatCount) { i ->
+                (floats[i].coerceIn(-1.0f, 1.0f) * 32767.0f).toInt().toShort()
+            }
+        } else {
+            val shortCount = byteCount / 2
+            val shorts = ShortArray(shortCount)
+            ordered.asShortBuffer().get(shorts)
+            shorts
         }
     }
 

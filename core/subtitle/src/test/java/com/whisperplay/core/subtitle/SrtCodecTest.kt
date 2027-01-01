@@ -64,4 +64,17 @@ class SrtCodecTest {
         assertTrue(cache.deleteSubtitle(key))
         assertFalse(cache.hasSubtitle(key))
     }
+
+    @Test
+    fun subtitleTimelineFindsActiveCueAndHandlesGaps() {
+        val segments = listOf(
+            SubtitleSegment(1, 1_000L, 3_000L, "First line"),
+            SubtitleSegment(2, 4_000L, 6_000L, "Second line"),
+        )
+        assertNull(SubtitleTimeline.findActiveText(segments, 500L))
+        assertEquals("First line", SubtitleTimeline.findActiveText(segments, 1_500L))
+        assertNull(SubtitleTimeline.findActiveText(segments, 3_500L))
+        assertEquals("Second line", SubtitleTimeline.findActiveText(segments, 5_000L))
+        assertEquals("my_movie.srt", MediaStoreSubtitleExporter.buildSrtFileName("my:movie.mp4"))
+    }
 }

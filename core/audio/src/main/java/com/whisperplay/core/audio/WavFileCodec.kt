@@ -1,8 +1,10 @@
 package com.whisperplay.core.audio
 
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -82,40 +84,81 @@ class WavFileWriter(
 }
 
 /**
- * Reads a standard 16-bit PCM WAV file written by [WavFileWriter] into normalized [-1.0, 1.0] floats.
+ * Memory-efficient streaming reader for 16-bit PCM WAV files written by [WavFileWriter].
+ * Avoids loading the raw file byte array alongside the output float array for long (1GB+) videos.
  */
 object WavFileReader {
+    private const val READ_CHUNK_BYTES = 64 * 1024
+
     fun readNormalizedFloatSamples(file: File): FloatArray {
-        val allBytes = file.readBytes()
-        require(allBytes.size >= WavFileWriter.WAV_HEADER_SIZE) {
-            "WAV file is too small: ${allBytes.size} bytes"
+        val fileSize = file.length()
+        require(fileSize >= WavFileWriter.WAV_HEADER_SIZE) {
+            "WAV file is too small: $fileSize bytes"
         }
 
-        val dataOffset = findDataChunkOffset(allBytes)
-        val dataBytes = allBytes.size - dataOffset
-        val sampleCount = dataBytes / 2
+        val dataOffset = findDataChunkOffset(file)
+        val dataBytes = (fileSize - dataOffset).coerceAtLeast(0L)
+        val sampleCount = (dataBytes / 2L).toInt()
         val result = FloatArray(sampleCount)
 
-        val bb = ByteBuffer.wrap(allBytes, dataOffset, sampleCount * 2)
-            .order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until sampleCount) {
-            result[i] = (bb.short.toFloat() / 32768.0f).coerceIn(-1.0f, 1.0f)
+        BufferedInputStream(FileInputStream(file), READ_CHUNK_BYTES).use { input ->
+            var skipped = 0L
+            while (skipped < dataOffset) {
+                val n = input.skip(dataOffset - skipped)
+                if (n <= 0L) break
+                skipped += n
+            }
+
+            val buffer = ByteArray(READ_CHUNK_BYTES)
+            var outIndex = 0
+            var carryByte: Int = -1
+
+            while (outIndex < sampleCount) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+
+                var pos = 0
+                if (carryByte >= 0) {
+                    val low = carryByte
+                    val high = buffer[0].toInt()
+                    val sample = ((high shl 8) or (low and 0xFF)).toShort()
+                    result[outIndex++] = (sample.toFloat() / 32768.0f).coerceIn(-1.0f, 1.0f)
+                    carryByte = -1
+                    pos = 1
+                }
+
+                while (pos + 1 < read && outIndex < sampleCount) {
+                    val low = buffer[pos].toInt() and 0xFF
+                    val high = buffer[pos + 1].toInt()
+                    val sample = ((high shl 8) or low).toShort()
+                    result[outIndex++] = (sample.toFloat() / 32768.0f).coerceIn(-1.0f, 1.0f)
+                    pos += 2
+                }
+
+                if (pos < read && outIndex < sampleCount) {
+                    carryByte = buffer[pos].toInt() and 0xFF
+                }
+            }
         }
         return result
     }
 
-    private fun findDataChunkOffset(bytes: ByteArray): Int {
+    private fun findDataChunkOffset(file: File): Long {
+        val probeLen = minOf(file.length(), 4096L).toInt()
+        val header = ByteArray(probeLen)
+        FileInputStream(file).use { it.read(header) }
+
         var offset = 12 // Skip RIFF + size + WAVE
-        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        while (offset + 8 <= bytes.size) {
-            val id = String(bytes, offset, 4, Charsets.US_ASCII)
+        val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        while (offset + 8 <= probeLen) {
+            val id = String(header, offset, 4, Charsets.US_ASCII)
             val chunkSize = bb.getInt(offset + 4)
             if (id == "data") {
-                return offset + 8
+                return (offset + 8).toLong()
             }
             if (chunkSize < 0) break
             offset += 8 + chunkSize + (chunkSize and 1)
         }
-        return WavFileWriter.WAV_HEADER_SIZE
+        return WavFileWriter.WAV_HEADER_SIZE.toLong()
     }
 }

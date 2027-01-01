@@ -65,7 +65,7 @@ Java_com_whisperplay_core_whisper_WhisperNative_initContext(
     LOGI("Loading Whisper model from: %s", modelPath);
     struct whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = false;
-    cparams.flash_attn = false;
+    cparams.flash_attn = true;
 
     struct whisper_context* ctx = whisper_init_from_file_with_params(modelPath, cparams);
     env->ReleaseStringUTFChars(modelPathJStr, modelPath);
@@ -141,7 +141,10 @@ Java_com_whisperplay_core_whisper_WhisperNative_transcribe(
     params.print_special = false;
     params.no_timestamps = false;
     params.single_segment = false;
+    params.no_context = true;
     params.max_len = 0;
+    params.greedy.best_of = 1;
+    params.temperature_inc = 0.4f;
 
     if (language.empty() || language == "auto") {
         params.language = "auto";

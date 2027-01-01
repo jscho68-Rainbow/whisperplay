@@ -7,6 +7,7 @@ import com.whisperplay.core.model.ModelDownloadState
 import com.whisperplay.core.model.ModelManager
 import com.whisperplay.core.model.WhisperModelSpec
 import com.whisperplay.core.subtitle.FileSubtitleCache
+import com.whisperplay.core.subtitle.SubtitleExporter
 import com.whisperplay.core.subtitle.SubtitleSegment
 import com.whisperplay.core.whisper.WhisperEngine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -64,6 +65,13 @@ class SubtitleGenerationOrchestratorTest {
         val cacheDir = tempFolder.newFolder("subs2")
         val cache = FileSubtitleCache(cacheDir)
         val tmpDir = tempFolder.newFolder("tmp2")
+        val exportedTitles = mutableListOf<String>()
+        val fakeExporter = object : SubtitleExporter {
+            override fun exportSrt(videoTitle: String, srtContent: String): String {
+                exportedTitles.add(videoTitle)
+                return "Documents/WhisperPlay/${videoTitle.substringBeforeLast('.')}.srt"
+            }
+        }
 
         val orchestrator = SubtitleGenerationOrchestrator(
             audioExtractor = FakeAudioExtractor(),
@@ -71,17 +79,27 @@ class SubtitleGenerationOrchestratorTest {
             whisperEngine = FakeWhisperEngine(),
             subtitleCache = cache,
             tempDir = tmpDir,
+            subtitleExporter = fakeExporter,
             scope = TestScope(dispatcher),
             ioDispatcher = dispatcher,
         )
 
-        orchestrator.start(
+        orchestrator.enqueue(
             SubtitleJobRequest(
                 videoUriString = "content://media/video/2",
                 videoKey = "video2",
                 videoTitle = "lesson_ja.mp4",
                 modelId = "small-q5_1",
                 languageCode = "ja",
+            ),
+        )
+        orchestrator.enqueue(
+            SubtitleJobRequest(
+                videoUriString = "content://media/video/3",
+                videoKey = "video3",
+                videoTitle = "lesson_en.mp4",
+                modelId = "small-q5_1",
+                languageCode = "en",
             ),
         )
         advanceUntilIdle()
@@ -92,6 +110,9 @@ class SubtitleGenerationOrchestratorTest {
         assertEquals(2, completed.segmentCount)
         assertTrue(completed.srtFile.exists())
         assertTrue(cache.hasSubtitle("video2"))
+        assertTrue(cache.hasSubtitle("video3"))
+        assertEquals(listOf("lesson_ja.mp4", "lesson_en.mp4"), exportedTitles)
+        assertEquals("Documents/WhisperPlay/lesson_en.srt", completed.exportedPath)
     }
 
     private class FakeAudioExtractor : AudioExtractor {
