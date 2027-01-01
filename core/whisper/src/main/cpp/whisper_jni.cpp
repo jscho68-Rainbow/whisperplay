@@ -94,6 +94,7 @@ Java_com_whisperplay_core_whisper_WhisperNative_transcribe(
         jlong contextPtr,
         jfloatArray samplesArray,
         jstring languageJStr,
+        jstring vadModelPathJStr,
         jint numThreads,
         jobject callbackObj) {
     if (contextPtr == 0 || !samplesArray || !callbackObj) {
@@ -117,6 +118,15 @@ Java_com_whisperplay_core_whisper_WhisperNative_transcribe(
         if (langChars) {
             language = langChars;
             env->ReleaseStringUTFChars(languageJStr, langChars);
+        }
+    }
+
+    std::string vadModelPath;
+    if (vadModelPathJStr) {
+        const char* vadChars = env->GetStringUTFChars(vadModelPathJStr, nullptr);
+        if (vadChars) {
+            vadModelPath = vadChars;
+            env->ReleaseStringUTFChars(vadModelPathJStr, vadChars);
         }
     }
 
@@ -156,12 +166,27 @@ Java_com_whisperplay_core_whisper_WhisperNative_transcribe(
         params.detect_language = false;
     }
 
+    // Enable built-in Silero VAD when model path is available to skip BGM/silence segments
+    if (!vadModelPath.empty()) {
+        params.vad = true;
+        params.vad_model_path = vadModelPath.c_str();
+        params.vad_params = whisper_vad_default_params();
+        params.vad_params.threshold = 0.5f;
+        params.vad_params.min_speech_duration_ms = 250;
+        params.vad_params.min_silence_duration_ms = 300;
+        params.vad_params.max_speech_duration_s = 15.0f;
+        params.vad_params.speech_pad_ms = 120;
+    } else {
+        params.vad = false;
+    }
+
     params.progress_callback = whisperProgressCallback;
     params.progress_callback_user_data = &cbState;
     params.abort_callback = whisperAbortCallback;
     params.abort_callback_user_data = &cbState;
 
-    LOGI("Running whisper_full: samples=%d, lang=%s, threads=%d", sampleCount, language.c_str(), params.n_threads);
+    LOGI("Running whisper_full: samples=%d, lang=%s, threads=%d, vad=%d",
+         sampleCount, language.c_str(), params.n_threads, params.vad ? 1 : 0);
     int resultCode = whisper_full(ctx, params, samplesPtr, static_cast<int>(sampleCount));
     env->ReleaseFloatArrayElements(samplesArray, samplesPtr, JNI_ABORT);
 

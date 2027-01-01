@@ -4,7 +4,12 @@ import com.whisperplay.core.audio.AudioEnergyAnalyzer
 import com.whisperplay.core.audio.AudioExtractor
 import com.whisperplay.core.audio.PcmDownmixResampler
 import com.whisperplay.core.audio.WavFileReader
+import com.whisperplay.core.model.ModelCatalog
 import com.whisperplay.core.model.ModelManager
+import com.whisperplay.core.sensevoice.SenseVoiceEngine
+import com.whisperplay.core.settings.ResolvedSttEngine
+import com.whisperplay.core.settings.SttEngineMode
+import com.whisperplay.core.settings.SttEngineRouter
 import com.whisperplay.core.subtitle.SrtCodec
 import com.whisperplay.core.subtitle.SubtitleCache
 import com.whisperplay.core.subtitle.SubtitleExporter
@@ -39,6 +44,7 @@ sealed interface SubtitleJobState {
         val videoKey: String,
         val videoTitle: String,
         val progressPercent: Int,
+        val engineLabel: String = ResolvedSttEngine.WHISPER.shortLabel,
         val queuedCount: Int = 0,
     ) : SubtitleJobState
 
@@ -54,6 +60,7 @@ sealed interface SubtitleJobState {
         val srtFile: File,
         val segmentCount: Int,
         val exportedPath: String? = null,
+        val engineLabel: String = "",
         val queuedCount: Int = 0,
     ) : SubtitleJobState
 
@@ -71,6 +78,7 @@ data class SubtitleJobRequest(
     val videoTitle: String,
     val modelId: String,
     val languageCode: String,
+    val engineMode: SttEngineMode = SttEngineMode.AUTO,
     val targetDirectoryPath: String? = null,
 )
 
@@ -80,6 +88,7 @@ class SubtitleGenerationOrchestrator(
     private val whisperEngine: WhisperEngine,
     private val subtitleCache: SubtitleCache,
     private val tempDir: File,
+    private val senseVoiceEngine: SenseVoiceEngine? = null,
     private val subtitleExporter: SubtitleExporter? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -118,9 +127,6 @@ class SubtitleGenerationOrchestrator(
         return true
     }
 
-    /**
-     * Cancels a single waiting item in the queue without interrupting the currently running job.
-     */
     fun cancelQueued(videoKey: String): Boolean {
         val removed = synchronized(queueLock) {
             val didRemove = pendingQueue.removeAll { it.videoKey == videoKey }
@@ -189,8 +195,31 @@ class SubtitleGenerationOrchestrator(
     }
 
     private suspend fun runPipeline(request: SubtitleJobRequest) {
-        val modelFile = modelManager.getInstalledModelFile(request.modelId)
-        if (modelFile == null) {
+        val senseVoiceFiles = if (senseVoiceEngine != null) {
+            modelManager.getSenseVoiceModelFiles(ModelCatalog.SENSE_VOICE_ID)
+        } else {
+            null
+        }
+        val whisperModelFile = modelManager.getInstalledModelFile(request.modelId)
+
+        val resolvedEngine = SttEngineRouter.resolveEngine(
+            mode = request.engineMode,
+            languageCode = request.languageCode,
+            senseVoiceInstalled = senseVoiceFiles != null,
+            whisperInstalled = whisperModelFile != null,
+        )
+
+        // Validate the resolved engine has its required model installed
+        if (resolvedEngine == ResolvedSttEngine.SENSE_VOICE && (senseVoiceEngine == null || senseVoiceFiles == null)) {
+            _state.value = SubtitleJobState.Error(
+                videoKey = request.videoKey,
+                videoTitle = request.videoTitle,
+                message = "SenseVoice 초고속 모델이 아직 다운로드되지 않았습니다. 설정에서 SenseVoice 모델을 다운로드하거나 Whisper 모델을 설치해 주세요.",
+                queuedCount = currentQueuedCount(),
+            )
+            return
+        }
+        if (resolvedEngine == ResolvedSttEngine.WHISPER && whisperModelFile == null) {
             _state.value = SubtitleJobState.Error(
                 videoKey = request.videoKey,
                 videoTitle = request.videoTitle,
@@ -200,7 +229,9 @@ class SubtitleGenerationOrchestrator(
             return
         }
 
+        val engineLabel = resolvedEngine.shortLabel
         val tempWav = File(tempDir, "audio_${request.videoKey}_${System.currentTimeMillis()}.wav")
+
         try {
             // Stage 1/3: Audio extraction (16kHz Mono WAV)
             _state.value = SubtitleJobState.ExtractingAudio(
@@ -223,7 +254,7 @@ class SubtitleGenerationOrchestrator(
                 },
             )
 
-            // Stage 2/3: Memory-safe 60-second chunked Whisper STT (prevents OOM on 2-4 hour videos)
+            // Stage 2/3: Memory-safe 60-second chunked STT (SenseVoice or Whisper + Silero VAD)
             val wavMeta = withContext(ioDispatcher) {
                 WavFileReader.readMetadata(tempWav)
             }
@@ -241,6 +272,7 @@ class SubtitleGenerationOrchestrator(
                 videoKey = request.videoKey,
                 videoTitle = request.videoTitle,
                 progressPercent = 0,
+                engineLabel = engineLabel,
                 queuedCount = currentQueuedCount(),
             )
 
@@ -265,26 +297,42 @@ class SubtitleGenerationOrchestrator(
                 val chunkEndSample = offsetSample + chunkSamples.size
 
                 if (!AudioEnergyAnalyzer.isMostlySilent(chunkSamples)) {
-                    val chunkSegments = whisperEngine.transcribe(
-                        modelFile = modelFile,
-                        audioSamples16kMono = chunkSamples,
-                        languageCode = request.languageCode,
-                        onProgress = { chunkPct ->
-                            val processedSamples = offsetSample + (chunkSamples.size.toLong() * chunkPct / 100L)
-                            val overallPct = ((processedSamples * 100L) / wavMeta.totalSamples)
-                                .toInt()
-                                .coerceIn(0, 99)
-                            if (overallPct > lastReportedPct) {
-                                lastReportedPct = overallPct
-                                _state.value = SubtitleJobState.Transcribing(
-                                    videoKey = request.videoKey,
-                                    videoTitle = request.videoTitle,
-                                    progressPercent = overallPct,
-                                    queuedCount = currentQueuedCount(),
-                                )
-                            }
-                        },
-                    )
+                    val onChunkProgress: (Int) -> Unit = { chunkPct ->
+                        val processedSamples = offsetSample + (chunkSamples.size.toLong() * chunkPct / 100L)
+                        val overallPct = ((processedSamples * 100L) / wavMeta.totalSamples)
+                            .toInt()
+                            .coerceIn(0, 99)
+                        if (overallPct > lastReportedPct) {
+                            lastReportedPct = overallPct
+                            _state.value = SubtitleJobState.Transcribing(
+                                videoKey = request.videoKey,
+                                videoTitle = request.videoTitle,
+                                progressPercent = overallPct,
+                                engineLabel = engineLabel,
+                                queuedCount = currentQueuedCount(),
+                            )
+                        }
+                    }
+
+                    val chunkSegments = if (resolvedEngine == ResolvedSttEngine.SENSE_VOICE &&
+                        senseVoiceEngine != null &&
+                        senseVoiceFiles != null
+                    ) {
+                        senseVoiceEngine.transcribeChunk(
+                            modelFile = senseVoiceFiles.first,
+                            tokensFile = senseVoiceFiles.second,
+                            audioSamples16kMono = chunkSamples,
+                            languageCode = request.languageCode,
+                            onProgress = onChunkProgress,
+                        )
+                    } else {
+                        whisperEngine.transcribe(
+                            modelFile = whisperModelFile!!,
+                            audioSamples16kMono = chunkSamples,
+                            languageCode = request.languageCode,
+                            onProgress = onChunkProgress,
+                        )
+                    }
 
                     for (seg in chunkSegments) {
                         allSegments.add(
@@ -306,6 +354,7 @@ class SubtitleGenerationOrchestrator(
                         videoKey = request.videoKey,
                         videoTitle = request.videoTitle,
                         progressPercent = overallPct,
+                        engineLabel = engineLabel,
                         queuedCount = currentQueuedCount(),
                     )
                 }
@@ -348,6 +397,7 @@ class SubtitleGenerationOrchestrator(
                 srtFile = srtFile,
                 segmentCount = allSegments.size,
                 exportedPath = exportedPath,
+                engineLabel = engineLabel,
                 queuedCount = currentQueuedCount(),
             )
         } catch (ce: CancellationException) {
@@ -366,7 +416,6 @@ class SubtitleGenerationOrchestrator(
     }
 
     companion object {
-        // 60 seconds @ 16kHz = 960,000 floats = ~3.66 MB JVM heap (zero OOM even on 4-hour videos)
         const val CHUNK_SECONDS = 60
         const val CHUNK_SAMPLES = CHUNK_SECONDS * PcmDownmixResampler.WHISPER_SAMPLE_RATE
     }

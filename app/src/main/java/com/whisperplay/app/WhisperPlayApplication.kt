@@ -5,6 +5,8 @@ import com.whisperplay.core.audio.AudioExtractor
 import com.whisperplay.core.audio.MediaCodecAudioExtractor
 import com.whisperplay.core.model.HttpModelManager
 import com.whisperplay.core.model.ModelManager
+import com.whisperplay.core.sensevoice.SenseVoiceEngine
+import com.whisperplay.core.sensevoice.SherpaSenseVoiceEngine
 import com.whisperplay.core.settings.DataStoreSettingsRepository
 import com.whisperplay.core.settings.SettingsRepository
 import com.whisperplay.core.subtitle.FileSubtitleCache
@@ -22,13 +24,26 @@ class AppContainer(application: Application) {
     val subtitleExporter: SubtitleExporter = MediaStoreSubtitleExporter(application)
     val modelManager: ModelManager = HttpModelManager(File(application.filesDir, "models"))
     val audioExtractor: AudioExtractor = MediaCodecAudioExtractor(application)
-    val whisperEngine: WhisperEngine = WhisperCppEngine()
+
+    val whisperEngine: WhisperEngine = WhisperCppEngine(
+        vadModelFileProvider = {
+            AssetModelInstaller.ensureAssetFile(application, AssetModelInstaller.WHISPER_SILERO_VAD_ASSET)
+        },
+    )
+
+    val senseVoiceEngine: SenseVoiceEngine = SherpaSenseVoiceEngine(
+        sileroVadOnnxProvider = {
+            AssetModelInstaller.ensureAssetFile(application, AssetModelInstaller.ONNX_SILERO_VAD_ASSET)
+        },
+    )
+
     val subtitleOrchestrator: SubtitleGenerationOrchestrator = SubtitleGenerationOrchestrator(
         audioExtractor = audioExtractor,
         modelManager = modelManager,
         whisperEngine = whisperEngine,
         subtitleCache = subtitleCache,
         tempDir = File(application.cacheDir, "whisper_audio_tmp"),
+        senseVoiceEngine = senseVoiceEngine,
         subtitleExporter = subtitleExporter,
     )
 }
@@ -45,5 +60,6 @@ class WhisperPlayApplication : Application() {
     override fun onTerminate() {
         super.onTerminate()
         container.whisperEngine.release()
+        container.senseVoiceEngine.release()
     }
 }

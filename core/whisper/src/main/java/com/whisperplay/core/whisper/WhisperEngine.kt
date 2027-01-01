@@ -38,12 +38,15 @@ internal object WhisperNative {
         contextPtr: Long,
         samples: FloatArray,
         language: String,
+        vadModelPath: String?,
         numThreads: Int,
         callback: WhisperNativeCallback,
     ): Int
 }
 
-class WhisperCppEngine : WhisperEngine {
+class WhisperCppEngine(
+    private val vadModelFileProvider: () -> File? = { null },
+) : WhisperEngine {
 
     private val mutex = Mutex()
     private var loadedModelPath: String? = null
@@ -91,10 +94,15 @@ class WhisperCppEngine : WhisperEngine {
                 override fun isCancelled(): Boolean = !currentJobContext.isActive
             }
 
+            val vadPath = vadModelFileProvider()
+                ?.takeIf { it.exists() && it.isFile && it.length() > 10_000L }
+                ?.absolutePath
+
             val code = WhisperNative.transcribe(
                 contextPtr = contextPtr,
                 samples = audioSamples16kMono,
                 language = languageCode,
+                vadModelPath = vadPath,
                 numThreads = threads,
                 callback = callback,
             )

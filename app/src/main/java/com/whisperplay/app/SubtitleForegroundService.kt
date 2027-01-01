@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.whisperplay.core.settings.SttEngineMode
 import com.whisperplay.core.worker.SubtitleJobRequest
 import com.whisperplay.core.worker.SubtitleJobState
 import kotlinx.coroutines.CoroutineScope
@@ -68,6 +69,7 @@ class SubtitleForegroundService : Service() {
                 val title = intent.getStringExtra(EXTRA_VIDEO_TITLE)
                 val modelId = intent.getStringExtra(EXTRA_MODEL_ID)
                 val languageCode = intent.getStringExtra(EXTRA_LANGUAGE_CODE)
+                val engineModeId = intent.getStringExtra(EXTRA_ENGINE_MODE)
                 val targetDirectoryPath = intent.getStringExtra(EXTRA_TARGET_DIR_PATH)
 
                 if (!uriStr.isNullOrBlank() && !key.isNullOrBlank() && !title.isNullOrBlank() && !modelId.isNullOrBlank()) {
@@ -88,6 +90,7 @@ class SubtitleForegroundService : Service() {
                             videoTitle = title,
                             modelId = modelId,
                             languageCode = languageCode ?: "auto",
+                            engineMode = SttEngineMode.fromId(engineModeId),
                             targetDirectoryPath = targetDirectoryPath,
                         ),
                     )
@@ -125,11 +128,11 @@ class SubtitleForegroundService : Service() {
 
                     is SubtitleJobState.Transcribing -> {
                         val pct = state.progressPercent.coerceIn(0, 100)
-                        val stageKey = "stt:${state.videoKey}:${state.queuedCount}"
+                        val stageKey = "stt:${state.videoKey}:${state.engineLabel}:${state.queuedCount}"
                         if (shouldEmitProgressNotification(stageKey, pct)) {
                             val queueSuffix = if (state.queuedCount > 0) " · 대기 ${state.queuedCount}개" else ""
                             val notification = buildProgressNotification(
-                                title = "② AI 자막 인식 $pct%$queueSuffix",
+                                title = "② ${state.engineLabel} $pct%$queueSuffix",
                                 text = state.videoTitle,
                                 progress = pct,
                                 indeterminate = pct == 0,
@@ -372,6 +375,7 @@ class SubtitleForegroundService : Service() {
         private const val EXTRA_VIDEO_TITLE = "video_title"
         private const val EXTRA_MODEL_ID = "model_id"
         private const val EXTRA_LANGUAGE_CODE = "language_code"
+        private const val EXTRA_ENGINE_MODE = "engine_mode"
         private const val EXTRA_TARGET_DIR_PATH = "target_dir_path"
 
         fun enqueue(context: Context, request: SubtitleJobRequest) {
@@ -382,6 +386,7 @@ class SubtitleForegroundService : Service() {
                 putExtra(EXTRA_VIDEO_TITLE, request.videoTitle)
                 putExtra(EXTRA_MODEL_ID, request.modelId)
                 putExtra(EXTRA_LANGUAGE_CODE, request.languageCode)
+                putExtra(EXTRA_ENGINE_MODE, request.engineMode.id)
                 if (!request.targetDirectoryPath.isNullOrBlank()) {
                     putExtra(EXTRA_TARGET_DIR_PATH, request.targetDirectoryPath)
                 }

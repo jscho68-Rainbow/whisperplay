@@ -170,6 +170,7 @@ class SubtitleGenerationOrchestratorTest {
         private val installedFile: File?,
     ) : ModelManager {
         override fun getInstalledModelFile(modelId: String): File? = installedFile
+        override fun getSenseVoiceModelFiles(modelId: String): Pair<File, File>? = null
         override fun isInstalled(modelId: String): Boolean = installedFile != null
         override fun installedModelIds(): Set<String> =
             if (installedFile != null) setOf("small-q5_1") else emptySet()

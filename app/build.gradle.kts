@@ -6,8 +6,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionCode = 6
-val appVersionName = "1.5"
+val appVersionCode = 7
+val appVersionName = "1.6"
 val resolvedAppName = if (appVersionCode == 1) "WhisperPlay" else "WhisperPlay v$appVersionName"
 val resolvedApkBaseName = if (appVersionCode == 1) "WhisperPlay" else "WhisperPlay-v$appVersionName"
 
@@ -68,18 +68,23 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            pickFirsts += setOf("lib/**/libc++_shared.so")
+        }
     }
 }
 
 dependencies {
     implementation(project(":core:audio"))
     implementation(project(":core:model"))
+    implementation(project(":core:sensevoice"))
     implementation(project(":core:settings"))
     implementation(project(":core:subtitle"))
     implementation(project(":core:whisper"))
     implementation(project(":core:worker"))
     implementation(project(":feature:library"))
     implementation(project(":feature:player"))
+    implementation(files("../core/sensevoice/libs/sherpa-onnx-1.13.8.aar"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

@@ -29,6 +29,7 @@ include(
     ":core:audio",
     ":core:model",
     ":core:whisper",
+    ":core:sensevoice",
     ":core:worker",
     ":feature:library",
     ":feature:player",

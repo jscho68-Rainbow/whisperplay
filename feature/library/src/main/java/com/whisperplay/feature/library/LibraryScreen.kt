@@ -68,8 +68,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.whisperplay.core.model.ModelCatalog
 import com.whisperplay.core.model.ModelDownloadState
+import com.whisperplay.core.model.SttModelFamily
 import com.whisperplay.core.model.WhisperModelSpec
 import com.whisperplay.core.settings.AppSettings
+import com.whisperplay.core.settings.ResolvedSttEngine
+import com.whisperplay.core.settings.SttEngineMode
+import com.whisperplay.core.settings.SttEngineRouter
 import com.whisperplay.core.settings.SupportedLanguages
 import com.whisperplay.core.worker.SubtitleJobState
 
@@ -98,6 +102,7 @@ fun LibraryScreen(
     onDismissJobStatus: () -> Unit,
     onDoubleTapSeekChange: (Int) -> Unit,
     onLanguageChange: (String) -> Unit,
+    onEngineModeChange: (SttEngineMode) -> Unit = {},
     onSubtitleFontSizeChange: (Int) -> Unit,
     onSubtitlesDefaultChange: (Boolean) -> Unit,
     onSelectModel: (String) -> Unit,
@@ -107,7 +112,20 @@ fun LibraryScreen(
 ) {
     var showSettingsSheet by remember { mutableStateOf(false) }
     var previewSubtitleDialog by remember { mutableStateOf<Triple<String, String, String>?>(null) }
-    val activeModelInstalled = installedModelIds.contains(settings.selectedModelId)
+
+    val senseVoiceInstalled = installedModelIds.contains(ModelCatalog.SENSE_VOICE_ID)
+    val whisperInstalled = installedModelIds.contains(settings.selectedModelId)
+    val recommendedForLang = SttEngineRouter.recommendedEngineForLanguage(settings.defaultLanguageCode)
+    val resolvedActiveEngine = SttEngineRouter.resolveEngine(
+        mode = settings.sttEngineMode,
+        languageCode = settings.defaultLanguageCode,
+        senseVoiceInstalled = senseVoiceInstalled,
+        whisperInstalled = whisperInstalled,
+    )
+    val needsModelBanner = when (recommendedForLang) {
+        ResolvedSttEngine.SENSE_VOICE -> !senseVoiceInstalled && settings.sttEngineMode != SttEngineMode.WHISPER
+        ResolvedSttEngine.WHISPER -> !whisperInstalled
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -117,7 +135,7 @@ fun LibraryScreen(
                     Column {
                         Text("WhisperPlay", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "언어: ${SupportedLanguages.labelFor(settings.defaultLanguageCode)} · 더블탭 ${settings.doubleTapSeekSeconds}초 · ${sortOrder.label}",
+                            text = "${SupportedLanguages.labelFor(settings.defaultLanguageCode)} · ${resolvedActiveEngine.shortLabel} · 더블탭 ${settings.doubleTapSeekSeconds}초",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -152,8 +170,13 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (!activeModelInstalled) {
-                val spec = ModelCatalog.findById(settings.selectedModelId)
+            if (needsModelBanner) {
+                val isFastPrompt = recommendedForLang == ResolvedSttEngine.SENSE_VOICE
+                val spec = if (isFastPrompt) {
+                    ModelCatalog.findById(ModelCatalog.SENSE_VOICE_ID)
+                } else {
+                    ModelCatalog.findById(settings.selectedModelId)
+                }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -170,12 +193,20 @@ fun LibraryScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "오프라인 Whisper 모델 필요",
+                                text = if (isFastPrompt) {
+                                    "⚡ SenseVoice 초고속 모델 추천"
+                                } else {
+                                    "🌐 오프라인 Whisper 다국어 모델 필요"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "${spec.displayName} (약 ${spec.approxSizeMb}MB) 다운로드 후 오프라인 자막 생성 가능",
+                                text = if (isFastPrompt) {
+                                    "${spec.displayName} (~${spec.approxSizeMb}MB)을 받으면 영/일/한/중 자막이 5~10배 빨라집니다."
+                                } else {
+                                    "${spec.displayName} (~${spec.approxSizeMb}MB) 다운로드 후 다국어 자막 생성 가능"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -392,6 +423,7 @@ fun LibraryScreen(
                 downloadState = modelDownloadState,
                 onDoubleTapSeekChange = onDoubleTapSeekChange,
                 onLanguageChange = onLanguageChange,
+                onEngineModeChange = onEngineModeChange,
                 onSubtitleFontSizeChange = onSubtitleFontSizeChange,
                 onSubtitlesDefaultChange = onSubtitlesDefaultChange,
                 onSelectModel = onSelectModel,
@@ -635,7 +667,7 @@ private fun SubtitleJobBanner(
                     val pct = state.progressPercent.coerceIn(0, 100)
                     ActiveProgressContent(
                         activeStep = 2,
-                        stageLabel = "② AI 자막 인식",
+                        stageLabel = "② ${state.engineLabel}",
                         percentText = "$pct%",
                         videoTitle = state.videoTitle,
                         queuedCount = state.queuedCount,
@@ -831,12 +863,23 @@ private fun SettingsAndModelsSheet(
     downloadState: ModelDownloadState,
     onDoubleTapSeekChange: (Int) -> Unit,
     onLanguageChange: (String) -> Unit,
+    onEngineModeChange: (SttEngineMode) -> Unit,
     onSubtitleFontSizeChange: (Int) -> Unit,
     onSubtitlesDefaultChange: (Boolean) -> Unit,
     onSelectModel: (String) -> Unit,
     onDownloadModel: (WhisperModelSpec) -> Unit,
     onDeleteModel: (String) -> Unit,
 ) {
+    val recommendedForLang = SttEngineRouter.recommendedEngineForLanguage(settings.defaultLanguageCode)
+    val senseVoiceInstalled = installedModelIds.contains(ModelCatalog.SENSE_VOICE_ID)
+    val whisperInstalled = installedModelIds.contains(settings.selectedModelId)
+    val effectiveEngine = SttEngineRouter.resolveEngine(
+        mode = settings.sttEngineMode,
+        languageCode = settings.defaultLanguageCode,
+        senseVoiceInstalled = senseVoiceInstalled,
+        whisperInstalled = whisperInstalled,
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -868,7 +911,7 @@ private fun SettingsAndModelsSheet(
 
         Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "음성 인식(STT) 대상 언어",
+            text = "음성 인식(STT) 대상 언어 (⚡=SenseVoice 고속, 🌐=Whisper)",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
@@ -878,13 +921,63 @@ private fun SettingsAndModelsSheet(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             SupportedLanguages.all.forEach { option ->
+                val iconPrefix = if (option.recommendedEngine == ResolvedSttEngine.SENSE_VOICE) "⚡ " else "🌐 "
                 FilterChip(
                     selected = settings.defaultLanguageCode == option.code,
                     onClick = { onLanguageChange(option.code) },
-                    label = { Text(option.label) },
+                    label = { Text("$iconPrefix${option.label}") },
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+            ),
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    text = "현재 언어 추천 엔진: ${recommendedForLang.badgeLabel}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "실제 실행 엔진: ${effectiveEngine.shortLabel} (${settings.sttEngineMode.label})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "음성 인식 엔진 모드",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SttEngineMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = settings.sttEngineMode == mode,
+                    onClick = { onEngineModeChange(mode) },
+                    label = { Text(mode.label) },
+                )
+            }
+        }
+        Text(
+            text = settings.sttEngineMode.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
 
         Spacer(modifier = Modifier.height(14.dp))
         Text(
@@ -919,7 +1012,7 @@ private fun SettingsAndModelsSheet(
         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 
         Text(
-            text = "온디바이스 Whisper 모델 관리",
+            text = "온디바이스 AI 모델 관리",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
         )
@@ -934,89 +1027,138 @@ private fun SettingsAndModelsSheet(
             )
         }
 
-        ModelCatalog.all.forEach { spec ->
-            val installed = installedModelIds.contains(spec.id)
-            val isSelected = settings.selectedModelId == spec.id
-            val isDownloadingThis = downloadState is ModelDownloadState.Downloading &&
-                downloadState.modelId == spec.id
+        Text(
+            text = "⚡ 초고속 엔진 (영어 · 일본어 · 한국어 · 중국어)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(vertical = 4.dp),
+        )
+        ModelCatalog.senseVoiceModels.forEach { spec ->
+            ModelSpecCard(
+                spec = spec,
+                installed = installedModelIds.contains(spec.id),
+                isSelected = installedModelIds.contains(spec.id),
+                downloadState = downloadState,
+                showSelectButton = false,
+                onSelect = {},
+                onDownload = { onDownloadModel(spec) },
+                onDelete = { onDeleteModel(spec.id) },
+            )
+        }
 
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    },
-                ),
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${spec.displayName} (~${spec.approxSizeMb}MB)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = spec.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        if (installed) {
-                            if (isSelected) {
-                                AssistChip(onClick = {}, label = { Text("사용 중") })
-                            } else {
-                                TextButton(onClick = { onSelectModel(spec.id) }) {
-                                    Text("선택")
-                                }
-                            }
-                            IconButton(onClick = { onDeleteModel(spec.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "모델 삭제")
-                            }
-                        } else {
-                            Button(
-                                enabled = downloadState !is ModelDownloadState.Downloading,
-                                onClick = {
-                                    onSelectModel(spec.id)
-                                    onDownloadModel(spec)
-                                },
-                            ) {
-                                Icon(
-                                    Icons.Default.CloudDownload,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("받기")
-                            }
-                        }
-                    }
-
-                    if (isDownloadingThis) {
-                        val dl = downloadState as ModelDownloadState.Downloading
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { dl.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            text = "${(dl.progress * 100).toInt()}% (${formatBytes(dl.downloadedBytes)})",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-            }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "🌐 다국어 엔진 (필리핀어 · 태국어 등 99개 언어 · Silero VAD 내장)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(vertical = 4.dp),
+        )
+        ModelCatalog.whisperModels.forEach { spec ->
+            ModelSpecCard(
+                spec = spec,
+                installed = installedModelIds.contains(spec.id),
+                isSelected = settings.selectedModelId == spec.id,
+                downloadState = downloadState,
+                showSelectButton = true,
+                onSelect = { onSelectModel(spec.id) },
+                onDownload = {
+                    if (spec.family == SttModelFamily.WHISPER) onSelectModel(spec.id)
+                    onDownloadModel(spec)
+                },
+                onDelete = { onDeleteModel(spec.id) },
+            )
         }
 
         Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ModelSpecCard(
+    spec: WhisperModelSpec,
+    installed: Boolean,
+    isSelected: Boolean,
+    downloadState: ModelDownloadState,
+    showSelectButton: Boolean,
+    onSelect: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val isDownloadingThis = downloadState is ModelDownloadState.Downloading &&
+        downloadState.modelId == spec.id
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected && installed) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            },
+        ),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${spec.displayName} (~${spec.approxSizeMb}MB)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = spec.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                if (installed) {
+                    if (isSelected || !showSelectButton) {
+                        AssistChip(onClick = {}, label = { Text("준비됨") })
+                    } else {
+                        TextButton(onClick = onSelect) {
+                            Text("선택")
+                        }
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Default.Delete, contentDescription = "모델 삭제")
+                    }
+                } else {
+                    Button(
+                        enabled = downloadState !is ModelDownloadState.Downloading,
+                        onClick = onDownload,
+                    ) {
+                        Icon(
+                            Icons.Default.CloudDownload,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("받기")
+                    }
+                }
+            }
+
+            if (isDownloadingThis) {
+                val dl = downloadState as ModelDownloadState.Downloading
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { dl.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "${(dl.progress * 100).toInt()}% (${formatBytes(dl.downloadedBytes)})",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
     }
 }
 

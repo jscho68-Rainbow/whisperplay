@@ -17,6 +17,7 @@ interface SettingsRepository {
 
     suspend fun setDoubleTapSeekSeconds(seconds: Int)
     suspend fun setDefaultLanguageCode(code: String)
+    suspend fun setSttEngineMode(mode: SttEngineMode)
     suspend fun setSelectedModelId(modelId: String)
     suspend fun setSubtitleFontSizeSp(sizeSp: Int)
     suspend fun setSubtitlesEnabledByDefault(enabled: Boolean)
@@ -34,6 +35,7 @@ class DataStoreSettingsRepository(
     private object Keys {
         val DOUBLE_TAP_SEEK_SECONDS = intPreferencesKey("double_tap_seek_seconds")
         val DEFAULT_LANGUAGE_CODE = stringPreferencesKey("default_language_code")
+        val STT_ENGINE_MODE = stringPreferencesKey("stt_engine_mode")
         val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
         val SUBTITLE_FONT_SIZE_SP = intPreferencesKey("subtitle_font_size_sp")
         val SUBTITLES_ENABLED_BY_DEFAULT = booleanPreferencesKey("subtitles_enabled_by_default")
@@ -52,6 +54,7 @@ class DataStoreSettingsRepository(
                     ?: AppSettings.DEFAULT_DOUBLE_TAP_SEEK_SECONDS,
                 defaultLanguageCode = prefs[Keys.DEFAULT_LANGUAGE_CODE]
                     ?: AppSettings.DEFAULT_LANGUAGE_CODE,
+                sttEngineMode = SttEngineMode.fromId(prefs[Keys.STT_ENGINE_MODE]),
                 selectedModelId = prefs[Keys.SELECTED_MODEL_ID]
                     ?: AppSettings.DEFAULT_MODEL_ID,
                 subtitleFontSizeSp = prefs[Keys.SUBTITLE_FONT_SIZE_SP]
@@ -67,6 +70,10 @@ class DataStoreSettingsRepository(
 
     override suspend fun setDefaultLanguageCode(code: String) {
         context.whisperPlaySettingsDataStore.edit { it[Keys.DEFAULT_LANGUAGE_CODE] = code }
+    }
+
+    override suspend fun setSttEngineMode(mode: SttEngineMode) {
+        context.whisperPlaySettingsDataStore.edit { it[Keys.STT_ENGINE_MODE] = mode.id }
     }
 
     override suspend fun setSelectedModelId(modelId: String) {

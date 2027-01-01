@@ -305,6 +305,7 @@ private fun WhisperPlayRoot(
                         videoTitle = target.title,
                         modelId = settings.selectedModelId,
                         languageCode = settings.defaultLanguageCode,
+                        engineMode = settings.sttEngineMode,
                     ),
                 )
             },
@@ -337,6 +338,7 @@ private fun WhisperPlayRoot(
                         videoTitle = target.title,
                         modelId = settings.selectedModelId,
                         languageCode = settings.defaultLanguageCode,
+                        engineMode = settings.sttEngineMode,
                         targetDirectoryPath = matched?.parentDirectoryPath,
                     ),
                 )
@@ -376,6 +378,7 @@ private fun WhisperPlayRoot(
                         videoTitle = video.displayName,
                         modelId = settings.selectedModelId,
                         languageCode = settings.defaultLanguageCode,
+                        engineMode = settings.sttEngineMode,
                         targetDirectoryPath = video.parentDirectoryPath,
                     ),
                 )
@@ -395,6 +398,9 @@ private fun WhisperPlayRoot(
             },
             onLanguageChange = { code ->
                 scope.launch { container.settingsRepository.setDefaultLanguageCode(code) }
+            },
+            onEngineModeChange = { mode ->
+                scope.launch { container.settingsRepository.setSttEngineMode(mode) }
             },
             onSubtitleFontSizeChange = { sizeSp ->
                 scope.launch { container.settingsRepository.setSubtitleFontSizeSp(sizeSp) }

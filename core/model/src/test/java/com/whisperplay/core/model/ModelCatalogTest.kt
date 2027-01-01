@@ -7,15 +7,20 @@ import org.junit.Test
 class ModelCatalogTest {
 
     @Test
-    fun catalogHasUniqueIdsAndSingleRecommendedDefault() {
+    fun catalogHasUniqueIdsAndBothEngineFamilies() {
         val ids = ModelCatalog.all.map { it.id }
         assertEquals(ids.size, ids.toSet().size)
-        assertEquals(1, ModelCatalog.all.count { it.recommended })
+        assertTrue(ModelCatalog.senseVoiceModels.isNotEmpty())
+        assertTrue(ModelCatalog.whisperModels.isNotEmpty())
         assertEquals("small-q5_1", ModelCatalog.findById("unknown").id)
+        assertEquals("sensevoice-int8", ModelCatalog.findById("sensevoice-int8").id)
     }
 
     @Test
     fun allDownloadUrlsUseHttps() {
         assertTrue(ModelCatalog.all.all { it.downloadUrl.startsWith("https://") })
+        assertTrue(
+            ModelCatalog.all.flatMap { it.extraFiles }.all { it.downloadUrl.startsWith("https://") },
+        )
     }
 }

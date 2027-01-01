@@ -38,10 +38,16 @@ captures/
 # Google Services / Secrets
 google-services.json
 
-# Whisper model binaries (downloaded at runtime or kept locally)
+# Whisper / ONNX model binaries (downloaded at runtime or kept locally)
 *.bin
 *.gguf
+*.onnx
 models/
+core/sensevoice/libs/*.aar
+
+# Keep tiny bundled Silero VAD assets (< 1.5MB total)
+!app/src/main/assets/ggml-silero-v6.2.0.bin
+!app/src/main/assets/silero_vad.onnx
 
 # OS / Editor junk
 .DS_Store

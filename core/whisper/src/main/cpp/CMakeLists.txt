@@ -9,9 +9,10 @@ set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -DNDEBUG")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -DNDEBUG")
 
-# Enable ARMv8.2 FP16 + DotProd SIMD acceleration on arm64-v8a smartphones (e.g. Galaxy S23)
+# Enable ARMv8.2 FP16 + DotProd + i8mm + Arm KleidiAI kernels on arm64-v8a (Galaxy S23 / Snapdragon 8 Gen 2)
 if (ANDROID_ABI STREQUAL "arm64-v8a")
-    set(GGML_CPU_ARM_ARCH "armv8.2-a+fp16+dotprod" CACHE STRING "" FORCE)
+    set(GGML_CPU_ARM_ARCH "armv8.2-a+fp16+dotprod+i8mm" CACHE STRING "" FORCE)
+    set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
 endif()
 
 # Build whisper.cpp as a static library without examples/tests/server/OpenMP
