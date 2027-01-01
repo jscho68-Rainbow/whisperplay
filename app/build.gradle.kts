@@ -6,8 +6,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionCode = 5
-val appVersionName = "1.4"
+val appVersionCode = 6
+val appVersionName = "1.5"
 val resolvedAppName = if (appVersionCode == 1) "WhisperPlay" else "WhisperPlay v$appVersionName"
 val resolvedApkBaseName = if (appVersionCode == 1) "WhisperPlay" else "WhisperPlay-v$appVersionName"
 

@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.whisperplay.core.worker.SubtitleJobRequest
@@ -28,6 +29,11 @@ class SubtitleForegroundService : Service() {
     private var observerJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var hasStartedForeground = false
+
+    // Throttle NotificationManager IPC calls to prevent Android/One UI rate-limiting slowdowns
+    private var lastNotifyElapsedMs = 0L
+    private var lastNotifyStageKey = ""
+    private var lastNotifyPercent = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -48,6 +54,14 @@ class SubtitleForegroundService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_CANCEL_QUEUED -> {
+                val key = intent.getStringExtra(EXTRA_VIDEO_KEY)
+                if (!key.isNullOrBlank()) {
+                    container.subtitleOrchestrator.cancelQueued(key)
+                }
+                return START_NOT_STICKY
+            }
+
             ACTION_ENQUEUE -> {
                 val uriStr = intent.getStringExtra(EXTRA_VIDEO_URI)
                 val key = intent.getStringExtra(EXTRA_VIDEO_KEY)
@@ -57,14 +71,16 @@ class SubtitleForegroundService : Service() {
                 val targetDirectoryPath = intent.getStringExtra(EXTRA_TARGET_DIR_PATH)
 
                 if (!uriStr.isNullOrBlank() && !key.isNullOrBlank() && !title.isNullOrBlank() && !modelId.isNullOrBlank()) {
-                    startAsForeground(
-                        buildProgressNotification(
-                            title = "자막 생성 준비 중",
-                            text = title,
-                            progress = 0,
-                            indeterminate = true,
-                        ),
-                    )
+                    if (!hasStartedForeground) {
+                        startAsForeground(
+                            buildProgressNotification(
+                                title = "① 오디오 추출 준비 중",
+                                text = title,
+                                progress = 0,
+                                indeterminate = true,
+                            ),
+                        )
+                    }
                     container.subtitleOrchestrator.enqueue(
                         SubtitleJobRequest(
                             videoUriString = uriStr,
@@ -94,29 +110,49 @@ class SubtitleForegroundService : Service() {
                 when (state) {
                     is SubtitleJobState.ExtractingAudio -> {
                         val pct = (state.progress * 100).toInt().coerceIn(0, 100)
-                        val queueSuffix = if (state.queuedCount > 0) " · 대기 ${state.queuedCount}개" else ""
-                        val notification = buildProgressNotification(
-                            title = "오디오 추출 중 ($pct%)$queueSuffix",
-                            text = state.videoTitle,
-                            progress = pct,
-                            indeterminate = false,
-                        )
-                        startOrUpdateForeground(nm, notification)
+                        val stageKey = "extract:${state.videoKey}:${state.queuedCount}"
+                        if (shouldEmitProgressNotification(stageKey, pct)) {
+                            val queueSuffix = if (state.queuedCount > 0) " · 대기 ${state.queuedCount}개" else ""
+                            val notification = buildProgressNotification(
+                                title = "① 오디오 추출 $pct%$queueSuffix",
+                                text = state.videoTitle,
+                                progress = pct,
+                                indeterminate = false,
+                            )
+                            startOrUpdateForeground(nm, notification)
+                        }
                     }
 
                     is SubtitleJobState.Transcribing -> {
                         val pct = state.progressPercent.coerceIn(0, 100)
-                        val queueSuffix = if (state.queuedCount > 0) " · 대기 ${state.queuedCount}개" else ""
-                        val notification = buildProgressNotification(
-                            title = "Whisper 자막 생성 중 ($pct%)$queueSuffix",
-                            text = state.videoTitle,
-                            progress = pct,
-                            indeterminate = pct == 0,
-                        )
-                        startOrUpdateForeground(nm, notification)
+                        val stageKey = "stt:${state.videoKey}:${state.queuedCount}"
+                        if (shouldEmitProgressNotification(stageKey, pct)) {
+                            val queueSuffix = if (state.queuedCount > 0) " · 대기 ${state.queuedCount}개" else ""
+                            val notification = buildProgressNotification(
+                                title = "② AI 자막 인식 $pct%$queueSuffix",
+                                text = state.videoTitle,
+                                progress = pct,
+                                indeterminate = pct == 0,
+                            )
+                            startOrUpdateForeground(nm, notification)
+                        }
+                    }
+
+                    is SubtitleJobState.SavingSrt -> {
+                        val stageKey = "save:${state.videoKey}:${state.queuedCount}"
+                        if (shouldEmitProgressNotification(stageKey, 100, force = true)) {
+                            val notification = buildProgressNotification(
+                                title = "③ .srt 자막 저장 중",
+                                text = state.videoTitle,
+                                progress = 100,
+                                indeterminate = true,
+                            )
+                            startOrUpdateForeground(nm, notification)
+                        }
                     }
 
                     is SubtitleJobState.Completed -> {
+                        resetThrottle()
                         postCompletionNotification(
                             nm = nm,
                             title = "자막 생성 완료 (${state.segmentCount}개 구간)",
@@ -134,6 +170,7 @@ class SubtitleForegroundService : Service() {
                     }
 
                     is SubtitleJobState.Error -> {
+                        resetThrottle()
                         postCompletionNotification(
                             nm = nm,
                             title = "자막 생성 오류",
@@ -145,6 +182,7 @@ class SubtitleForegroundService : Service() {
                     }
 
                     SubtitleJobState.Idle -> {
+                        resetThrottle()
                         if (hasStartedForeground && !container.subtitleOrchestrator.isBusy()) {
                             stopSelfSafely()
                         }
@@ -152,6 +190,31 @@ class SubtitleForegroundService : Service() {
                 }
             }
         }
+    }
+
+    private fun shouldEmitProgressNotification(
+        stageKey: String,
+        percent: Int,
+        force: Boolean = false,
+    ): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val stageChanged = stageKey != lastNotifyStageKey
+        val elapsedEnough = (now - lastNotifyElapsedMs) >= MIN_NOTIFY_INTERVAL_MS
+        val percentChanged = percent != lastNotifyPercent
+
+        if (force || !hasStartedForeground || stageChanged || (percentChanged && elapsedEnough)) {
+            lastNotifyStageKey = stageKey
+            lastNotifyPercent = percent
+            lastNotifyElapsedMs = now
+            return true
+        }
+        return false
+    }
+
+    private fun resetThrottle() {
+        lastNotifyStageKey = ""
+        lastNotifyPercent = -1
+        lastNotifyElapsedMs = 0L
     }
 
     private fun startOrUpdateForeground(nm: NotificationManager, notification: Notification) {
@@ -263,7 +326,6 @@ class SubtitleForegroundService : Service() {
             val pm = getSystemService(PowerManager::class.java)
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WhisperPlay:SubtitleGen").apply {
                 setReferenceCounted(false)
-                // Safety timeout: 2 hours max per session
                 acquire(2L * 60 * 60 * 1000)
             }
         }
@@ -295,6 +357,7 @@ class SubtitleForegroundService : Service() {
     }
 
     companion object {
+        private const val MIN_NOTIFY_INTERVAL_MS = 500L
         private const val CHANNEL_PROGRESS_ID = "whisperplay_subtitle_progress"
         private const val CHANNEL_DONE_ID = "whisperplay_subtitle_done"
         private const val PROGRESS_NOTIFICATION_ID = 1001
@@ -302,6 +365,7 @@ class SubtitleForegroundService : Service() {
 
         private const val ACTION_ENQUEUE = "com.whisperplay.app.action.ENQUEUE_SUBTITLE"
         private const val ACTION_CANCEL = "com.whisperplay.app.action.CANCEL_SUBTITLE"
+        private const val ACTION_CANCEL_QUEUED = "com.whisperplay.app.action.CANCEL_QUEUED_SUBTITLE"
 
         private const val EXTRA_VIDEO_URI = "video_uri"
         private const val EXTRA_VIDEO_KEY = "video_key"
@@ -323,6 +387,14 @@ class SubtitleForegroundService : Service() {
                 }
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun cancelQueued(context: Context, videoKey: String) {
+            val intent = Intent(context, SubtitleForegroundService::class.java).apply {
+                action = ACTION_CANCEL_QUEUED
+                putExtra(EXTRA_VIDEO_KEY, videoKey)
+            }
+            context.startService(intent)
         }
 
         fun cancelAll(context: Context) {

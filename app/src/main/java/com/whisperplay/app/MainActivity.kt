@@ -380,6 +380,9 @@ private fun WhisperPlayRoot(
                     ),
                 )
             },
+            onCancelQueuedSubtitle = { video: ExplorerVideoItem ->
+                SubtitleForegroundService.cancelQueued(context, video.key)
+            },
             onReadSubtitleText = { video ->
                 val sibling = video.siblingSrtPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
                 val targetFile = sibling ?: container.subtitleCache.getCachedSrt(video.key)

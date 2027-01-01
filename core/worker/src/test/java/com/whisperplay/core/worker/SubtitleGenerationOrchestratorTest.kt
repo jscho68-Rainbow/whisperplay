@@ -123,6 +123,30 @@ class SubtitleGenerationOrchestratorTest {
         assertEquals("Documents/WhisperPlay/lesson_en.srt", completed.exportedPath)
     }
 
+    @Test
+    fun cancelQueuedRemovesWaitingItemWithoutCancellingActive() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val modelFile = tempFolder.newFile("ggml-small-q5_1-cancel.bin").apply { writeBytes(ByteArray(32)) }
+        val cache = FileSubtitleCache(tempFolder.newFolder("subs3"))
+        val orchestrator = SubtitleGenerationOrchestrator(
+            audioExtractor = FakeAudioExtractor(),
+            modelManager = FakeModelManager(installedFile = modelFile),
+            whisperEngine = FakeWhisperEngine(),
+            subtitleCache = cache,
+            tempDir = tempFolder.newFolder("tmp3"),
+            scope = TestScope(dispatcher),
+            ioDispatcher = dispatcher,
+        )
+
+        orchestrator.enqueue(SubtitleJobRequest("content://1", "v1", "first.mp4", "small-q5_1", "en"))
+        orchestrator.enqueue(SubtitleJobRequest("content://2", "v2", "second.mp4", "small-q5_1", "en"))
+        assertTrue(orchestrator.cancelQueued("v2"))
+        advanceUntilIdle()
+
+        assertTrue(cache.hasSubtitle("v1"))
+        assertTrue(!cache.hasSubtitle("v2"))
+    }
+
     private class FakeAudioExtractor : AudioExtractor {
         override suspend fun extractTo16kMonoWav(
             videoUriString: String,

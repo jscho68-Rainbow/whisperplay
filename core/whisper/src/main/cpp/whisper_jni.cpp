@@ -144,7 +144,9 @@ Java_com_whisperplay_core_whisper_WhisperNative_transcribe(
     params.no_context = true;
     params.max_len = 0;
     params.greedy.best_of = 1;
-    params.temperature_inc = 0.4f;
+    // Single-pass greedy decoding avoids 3-6x fallback retries on BGM/silence stretches
+    params.temperature_inc = 0.0f;
+    params.no_speech_thold = 0.6f;
 
     if (language.empty() || language == "auto") {
         params.language = "auto";

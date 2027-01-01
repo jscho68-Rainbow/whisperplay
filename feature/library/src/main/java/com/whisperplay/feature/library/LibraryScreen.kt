@@ -92,6 +92,7 @@ fun LibraryScreen(
     onCycleSortOrder: () -> Unit,
     onPlayVideo: (Int) -> Unit,
     onGenerateSubtitle: (ExplorerVideoItem) -> Unit,
+    onCancelQueuedSubtitle: (ExplorerVideoItem) -> Unit = {},
     onReadSubtitleText: (ExplorerVideoItem) -> String?,
     onCancelSubtitleJob: () -> Unit,
     onDismissJobStatus: () -> Unit,
@@ -316,6 +317,7 @@ fun LibraryScreen(
                                 val isBusy = when (subtitleJobState) {
                                     is SubtitleJobState.ExtractingAudio -> subtitleJobState.videoKey == video.key
                                     is SubtitleJobState.Transcribing -> subtitleJobState.videoKey == video.key
+                                    is SubtitleJobState.SavingSrt -> subtitleJobState.videoKey == video.key
                                     else -> false
                                 }
                                 val isQueued = video.key in queuedVideoKeys
@@ -325,6 +327,7 @@ fun LibraryScreen(
                                     isQueued = isQueued,
                                     onPlay = { onPlayVideo(index) },
                                     onGenerateSubtitle = { onGenerateSubtitle(video) },
+                                    onCancelQueued = { onCancelQueuedSubtitle(video) },
                                     onPreviewSubtitle = {
                                         val content = onReadSubtitleText(video) ?: "(자막 내용이 비어 있습니다)"
                                         val location = video.siblingSrtPath
@@ -493,6 +496,7 @@ private fun ExplorerVideoCard(
     isQueued: Boolean,
     onPlay: () -> Unit,
     onGenerateSubtitle: () -> Unit,
+    onCancelQueued: () -> Unit,
     onPreviewSubtitle: () -> Unit,
 ) {
     Card(
@@ -561,21 +565,31 @@ private fun ExplorerVideoCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("재생")
                 }
-                OutlinedButton(
-                    onClick = onGenerateSubtitle,
-                    enabled = !isGenerating && !isQueued,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Default.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        when {
-                            isGenerating -> "생성 중..."
-                            isQueued -> "대기 중..."
-                            video.hasSubtitle -> "자막 재생성"
-                            else -> "자막 생성"
-                        },
-                    )
+                if (isQueued) {
+                    OutlinedButton(
+                        onClick = onCancelQueued,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("대기 취소")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onGenerateSubtitle,
+                        enabled = !isGenerating,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            when {
+                                isGenerating -> "생성 중..."
+                                video.hasSubtitle -> "자막 재생성"
+                                else -> "자막 생성"
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -604,58 +618,43 @@ private fun SubtitleJobBanner(
         Column(modifier = Modifier.padding(14.dp)) {
             when (state) {
                 is SubtitleJobState.ExtractingAudio -> {
-                    val queueTag = if (state.queuedCount > 0) " (대기 ${state.queuedCount}개)" else ""
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "오디오 추출 중 (${(state.progress * 100).toInt()}%)$queueTag · ${state.videoTitle}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        TextButton(onClick = onCancel) { Text("취소") }
-                    }
-                    LinearProgressIndicator(
-                        progress = { state.progress.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "백그라운드 실행 중 — 화면을 꺼도 작업이 계속됩니다.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    val pct = (state.progress * 100).toInt().coerceIn(0, 100)
+                    ActiveProgressContent(
+                        activeStep = 1,
+                        stageLabel = "① 오디오 추출",
+                        percentText = "$pct%",
+                        videoTitle = state.videoTitle,
+                        queuedCount = state.queuedCount,
+                        progressFraction = state.progress.coerceIn(0f, 1f),
+                        indeterminate = false,
+                        onCancel = onCancel,
                     )
                 }
 
                 is SubtitleJobState.Transcribing -> {
-                    val queueTag = if (state.queuedCount > 0) " (대기 ${state.queuedCount}개)" else ""
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Whisper 자막 인식 중 (${state.progressPercent}%)$queueTag · ${state.videoTitle}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        TextButton(onClick = onCancel) { Text("취소") }
-                    }
-                    LinearProgressIndicator(
-                        progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
+                    val pct = state.progressPercent.coerceIn(0, 100)
+                    ActiveProgressContent(
+                        activeStep = 2,
+                        stageLabel = "② AI 자막 인식",
+                        percentText = "$pct%",
+                        videoTitle = state.videoTitle,
+                        queuedCount = state.queuedCount,
+                        progressFraction = (pct / 100f).coerceIn(0f, 1f),
+                        indeterminate = pct == 0,
+                        onCancel = onCancel,
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "백그라운드 실행 중 — 다른 앱을 사용해도 알림바에서 진행률을 확인할 수 있습니다.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                }
+
+                is SubtitleJobState.SavingSrt -> {
+                    ActiveProgressContent(
+                        activeStep = 3,
+                        stageLabel = "③ .srt 저장",
+                        percentText = "마무리",
+                        videoTitle = state.videoTitle,
+                        queuedCount = state.queuedCount,
+                        progressFraction = 1f,
+                        indeterminate = true,
+                        onCancel = onCancel,
                     )
                 }
 
@@ -668,9 +667,14 @@ private fun SubtitleJobBanner(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "자막 생성 완료 (${state.segmentCount}개 구간) · ${state.videoTitle}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 2,
+                                text = "자막 생성 완료 (${state.segmentCount}개 구간)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = state.videoTitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (!state.exportedPath.isNullOrBlank()) {
@@ -708,6 +712,115 @@ private fun SubtitleJobBanner(
             }
         }
     }
+}
+
+@Composable
+private fun ActiveProgressContent(
+    activeStep: Int,
+    stageLabel: String,
+    percentText: String,
+    videoTitle: String,
+    queuedCount: Int,
+    progressFraction: Float,
+    indeterminate: Boolean,
+    onCancel: () -> Unit,
+) {
+    // Compact 3-stage stepper: ① 오디오 추출 → ② AI 자막 인식 → ③ .srt 저장
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StepPill(stepNumber = 1, label = "오디오 추출", activeStep = activeStep)
+        Text("→", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        StepPill(stepNumber = 2, label = "AI 자막 인식", activeStep = activeStep)
+        Text("→", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        StepPill(stepNumber = 3, label = ".srt 저장", activeStep = activeStep)
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    // Dedicated row for stage + bold non-truncatable percentage + Cancel button
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stageLabel,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+            color = MaterialTheme.colorScheme.primary,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+        ) {
+            Text(
+                text = percentText,
+                color = MaterialTheme.colorScheme.onPrimary,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
+        if (queuedCount > 0) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "대기 ${queuedCount}개",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        TextButton(onClick = onCancel) {
+            Text(if (queuedCount > 0) "전체 취소" else "취소")
+        }
+    }
+
+    // Separate dedicated row for long filenames so % is never squeezed
+    Text(
+        text = videoTitle,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+
+    Spacer(modifier = Modifier.height(6.dp))
+    if (indeterminate) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    } else {
+        LinearProgressIndicator(
+            progress = { progressFraction },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun StepPill(
+    stepNumber: Int,
+    label: String,
+    activeStep: Int,
+) {
+    val done = stepNumber < activeStep
+    val current = stepNumber == activeStep
+    val prefix = when {
+        done -> "✓ "
+        current -> "● "
+        else -> "○ "
+    }
+    Text(
+        text = "$prefix$label",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = if (current || done) FontWeight.Bold else FontWeight.Normal,
+        color = when {
+            current -> MaterialTheme.colorScheme.primary
+            done -> MaterialTheme.colorScheme.onSurface
+            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

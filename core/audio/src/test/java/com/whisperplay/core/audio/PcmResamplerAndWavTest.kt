@@ -47,5 +47,15 @@ class PcmResamplerAndWavTest {
         assertEquals(-0.5f, decoded[2], 0.001f)
         assertTrue(decoded[3] > 0.99f)
         assertEquals(-1.0f, decoded[4], 0.001f)
+
+        val meta = WavFileReader.readMetadata(wavFile)
+        assertEquals(5L, meta.totalSamples)
+        val chunk = WavFileReader.readChunkNormalized(wavFile, meta, startSample = 1L, maxSamples = 2)
+        assertEquals(2, chunk.size)
+        assertEquals(0.5f, chunk[0], 0.001f)
+        assertEquals(-0.5f, chunk[1], 0.001f)
+
+        assertTrue(AudioEnergyAnalyzer.isMostlySilent(FloatArray(1600) { 0.0005f }))
+        assertTrue(!AudioEnergyAnalyzer.isMostlySilent(FloatArray(1600) { 0.2f }))
     }
 }
