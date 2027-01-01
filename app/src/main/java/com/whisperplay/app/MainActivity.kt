@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,22 +19,29 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whisperplay.core.model.ModelDownloadState
 import com.whisperplay.core.settings.AppSettings
 import com.whisperplay.core.worker.SubtitleJobRequest
-import com.whisperplay.core.worker.SubtitleJobState
+import com.whisperplay.feature.library.ExplorerDirectoryListing
+import com.whisperplay.feature.library.ExplorerSortOrder
+import com.whisperplay.feature.library.ExplorerVideoItem
+import com.whisperplay.feature.library.ExternalVideoFallback
+import com.whisperplay.feature.library.FileExplorerEngine
 import com.whisperplay.feature.library.LibraryScreen
-import com.whisperplay.feature.library.LibraryVideoItem
-import com.whisperplay.feature.library.LinkedFolder
 import com.whisperplay.feature.library.VideoMetadataResolver
 import com.whisperplay.feature.player.PlayableVideo
 import com.whisperplay.feature.player.PlayerScreen
@@ -40,6 +49,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private data class IncomingExternalRequest(
     val uri: Uri,
@@ -92,41 +102,98 @@ private fun WhisperPlayRoot(
     onConsumeIncomingRequest: () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
+    val rootDir = remember { Environment.getExternalStorageDirectory() }
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(
         initialValue = AppSettings(),
     )
-    val savedUriStringsState by container.settingsRepository.savedVideoUrisFlow.collectAsStateWithLifecycle(
+    val lastSavedPath by container.settingsRepository.lastExplorerPathFlow.collectAsStateWithLifecycle(
         initialValue = null,
     )
-    val savedFolderTreeStringsState by container.settingsRepository.savedFolderTreeUrisFlow.collectAsStateWithLifecycle(
-        initialValue = null,
-    )
-    val savedUriStrings = savedUriStringsState.orEmpty()
-    val savedFolderTreeStrings = savedFolderTreeStringsState.orEmpty()
     val subtitleJobState by container.subtitleOrchestrator.state.collectAsStateWithLifecycle()
     val queuedVideoKeys by container.subtitleOrchestrator.queuedVideoKeys.collectAsStateWithLifecycle()
 
-    var videos by remember { mutableStateOf<List<LibraryVideoItem>>(emptyList()) }
-    var linkedFolders by remember { mutableStateOf<List<LinkedFolder>>(emptyList()) }
-    var initialLibraryLoaded by remember { mutableStateOf(false) }
+    var hasStoragePermission by remember {
+        mutableStateOf(StoragePermissionHelper.hasFullStorageAccess(context))
+    }
+    var currentPath by remember { mutableStateOf(rootDir.absolutePath) }
+    var initializedFromSavedPath by remember { mutableStateOf(false) }
+    var sortOrder by remember { mutableStateOf(ExplorerSortOrder.NAME_ASC) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var listing by remember { mutableStateOf<ExplorerDirectoryListing?>(null) }
 
     var playingIndex by remember { mutableStateOf<Int?>(null) }
-    var standaloneExternalVideo by remember { mutableStateOf<LibraryVideoItem?>(null) }
+    var standaloneExternalVideo by remember { mutableStateOf<ExternalVideoFallback?>(null) }
 
     var installedModelIds by remember { mutableStateOf(container.modelManager.installedModelIds()) }
     var downloadState by remember { mutableStateOf<ModelDownloadState>(ModelDownloadState.Idle) }
     var activeDownloadJob by remember { mutableStateOf<Job?>(null) }
     var pendingSubtitleRequest by remember { mutableStateOf<SubtitleJobRequest?>(null) }
 
+    // Re-check storage permission automatically when returning from Android Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = StoragePermissionHelper.hasFullStorageAccess(context)
+                if (granted != hasStoragePermission) {
+                    hasStoragePermission = granted
+                }
+                if (granted) refreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Restore last visited folder once after startup
+    LaunchedEffect(lastSavedPath) {
+        if (!initializedFromSavedPath && !lastSavedPath.isNullOrBlank()) {
+            val savedDir = File(lastSavedPath!!)
+            if (savedDir.exists() && savedDir.isDirectory) {
+                currentPath = savedDir.absolutePath
+            }
+            initializedFromSavedPath = true
+        }
+    }
+
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        hasStoragePermission = StoragePermissionHelper.hasFullStorageAccess(context)
+        if (hasStoragePermission) refreshTick++
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ ->
+    ) {
         pendingSubtitleRequest?.let { req ->
             SubtitleForegroundService.enqueue(context, req)
             pendingSubtitleRequest = null
         }
+    }
+
+    fun requestStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                context.startActivity(StoragePermissionHelper.createManageAllFilesIntent(context))
+            }.onFailure {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        } else {
+            legacyStorageLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ),
+            )
+        }
+    }
+
+    fun navigateToPath(path: String) {
+        currentPath = path
+        scope.launch { container.settingsRepository.setLastExplorerPath(path) }
     }
 
     fun startSubtitleGeneration(request: SubtitleJobRequest) {
@@ -143,110 +210,78 @@ private fun WhisperPlayRoot(
         }
     }
 
-    // Wait until DataStore emits real saved folders & files before marking initialLibraryLoaded
-    LaunchedEffect(savedFolderTreeStringsState, savedUriStringsState, subtitleJobState) {
-        val foldersData = savedFolderTreeStringsState ?: return@LaunchedEffect
-        val filesData = savedUriStringsState ?: return@LaunchedEffect
+    val shortcuts = remember(hasStoragePermission, rootDir) {
+        if (hasStoragePermission) FileExplorerEngine.buildShortcuts(rootDir) else emptyList()
+    }
 
-        val (folders, mergedVideos) = withContext(Dispatchers.IO) {
-            val resolvedFolders = foldersData.map { treeStr ->
-                VideoMetadataResolver.resolveFolder(context, Uri.parse(treeStr))
-            }
-            val folderVideos = foldersData.flatMap { treeStr ->
-                VideoMetadataResolver.scanFolder(context, Uri.parse(treeStr), container.subtitleCache)
-            }
-            val singleVideos = filesData.map { uriStr ->
-                VideoMetadataResolver.fromUri(context, Uri.parse(uriStr), container.subtitleCache)
-            }
-            val seen = HashSet<String>()
-            val combined = buildList {
-                for (item in folderVideos + singleVideos) {
-                    if (seen.add(item.key)) add(item)
-                }
-            }
-            resolvedFolders to combined
+    // Scan current directory whenever path, sort order, permission, or subtitle job updates
+    LaunchedEffect(hasStoragePermission, currentPath, sortOrder, refreshTick, subtitleJobState) {
+        if (!hasStoragePermission) {
+            listing = null
+            return@LaunchedEffect
         }
-        linkedFolders = folders
-        videos = mergedVideos
-        initialLibraryLoaded = true
-
-        // Refresh standalone external video subtitle flag if generation completed for it
+        listing = withContext(Dispatchers.IO) {
+            FileExplorerEngine.listDirectory(
+                rootDir = rootDir,
+                currentDir = File(currentPath),
+                subtitleCache = container.subtitleCache,
+                sortOrder = sortOrder,
+            )
+        }
         val ext = standaloneExternalVideo
         if (ext != null) {
             standaloneExternalVideo = ext.copy(
-                hasSubtitle = container.subtitleCache.hasSubtitle(ext.key) || ext.siblingSrtUri != null,
+                hasSubtitle = container.subtitleCache.hasSubtitle(ext.key),
             )
         }
     }
 
     // Handle videos opened from external file managers (Samsung My Files, Google Files, etc.)
-    LaunchedEffect(incomingExternalRequest?.token, initialLibraryLoaded) {
+    LaunchedEffect(incomingExternalRequest?.token, hasStoragePermission) {
         val request = incomingExternalRequest ?: return@LaunchedEffect
-        if (!initialLibraryLoaded) return@LaunchedEffect
 
-        val resolved = withContext(Dispatchers.IO) {
-            VideoMetadataResolver.fromUri(context, request.uri, container.subtitleCache)
-        }
-        val matchedIndex = ExternalVideoIntentParser.findMatchingPlaylistIndex(
-            incoming = ExternalVideoMatchCandidate(
-                uriString = resolved.uri.toString(),
-                displayName = resolved.displayName,
-                fileSizeBytes = resolved.fileSizeBytes,
-            ),
-            playlist = videos.map {
-                ExternalVideoMatchCandidate(
-                    uriString = it.uri.toString(),
-                    displayName = it.displayName,
-                    fileSizeBytes = it.fileSizeBytes,
-                )
-            },
-        )
-
-        if (matchedIndex != null) {
-            standaloneExternalVideo = null
-            playingIndex = matchedIndex
+        val localFile = if (hasStoragePermission) {
+            withContext(Dispatchers.IO) { StoragePermissionHelper.resolveLocalFile(context, request.uri) }
         } else {
-            playingIndex = null
-            standaloneExternalVideo = resolved
+            null
         }
-        onConsumeIncomingRequest()
-    }
 
-    val openFolderLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { treeUri: Uri? ->
-        if (treeUri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                treeUri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
-        }
-        val merged = (savedFolderTreeStrings + treeUri.toString()).distinct()
-        scope.launch { container.settingsRepository.setSavedFolderTreeUris(merged) }
-    }
-
-    val openVideosLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris: List<Uri> ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-
-        val persistedStrings = uris.map { uri ->
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        if (localFile != null && localFile.parentFile != null) {
+            val parentDir = localFile.parentFile!!
+            val scanned = withContext(Dispatchers.IO) {
+                FileExplorerEngine.listDirectory(
+                    rootDir = rootDir,
+                    currentDir = parentDir,
+                    subtitleCache = container.subtitleCache,
+                    sortOrder = sortOrder,
                 )
             }
-            uri.toString()
+            val matchedIdx = scanned.videos.indexOfFirst {
+                it.filePath.equals(localFile.absolutePath, ignoreCase = true) ||
+                    it.displayName.equals(localFile.name, ignoreCase = true)
+            }
+            if (matchedIdx >= 0) {
+                currentPath = parentDir.absolutePath
+                listing = scanned
+                standaloneExternalVideo = null
+                playingIndex = matchedIdx
+                onConsumeIncomingRequest()
+                return@LaunchedEffect
+            }
         }
 
-        val merged = (savedUriStrings + persistedStrings).distinct()
-        scope.launch { container.settingsRepository.setSavedVideoUris(merged) }
+        // Fallback for opaque external URIs or before storage permission is granted
+        val fallback = withContext(Dispatchers.IO) {
+            VideoMetadataResolver.fromUri(context, request.uri, container.subtitleCache)
+        }
+        playingIndex = null
+        standaloneExternalVideo = fallback
+        onConsumeIncomingRequest()
     }
 
     val activeExternal = standaloneExternalVideo
     val activePlayingIndex = playingIndex
+    val activeVideos = listing?.videos.orEmpty()
 
     if (activeExternal != null) {
         BackHandler { standaloneExternalVideo = null }
@@ -255,7 +290,6 @@ private fun WhisperPlayRoot(
             uri = activeExternal.uri,
             title = activeExternal.displayName,
             srtFile = container.subtitleCache.getCachedSrt(activeExternal.key),
-            srtUri = activeExternal.siblingSrtUri,
         )
         PlayerScreen(
             playlist = listOf(playable),
@@ -271,20 +305,20 @@ private fun WhisperPlayRoot(
                         videoTitle = target.title,
                         modelId = settings.selectedModelId,
                         languageCode = settings.defaultLanguageCode,
-                        parentTreeUriString = activeExternal.parentTreeUri?.toString(),
                     ),
                 )
             },
         )
-    } else if (activePlayingIndex != null && videos.isNotEmpty()) {
+    } else if (activePlayingIndex != null && activeVideos.isNotEmpty()) {
         BackHandler { playingIndex = null }
-        val playlist = videos.map { item ->
+        val playlist = activeVideos.map { item ->
+            val srtFile = item.siblingSrtPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                ?: container.subtitleCache.getCachedSrt(item.key)
             PlayableVideo(
                 key = item.key,
-                uri = item.uri,
+                uri = Uri.fromFile(File(item.filePath)),
                 title = item.displayName,
-                srtFile = container.subtitleCache.getCachedSrt(item.key),
-                srtUri = item.siblingSrtUri,
+                srtFile = srtFile,
             )
         }
         val safeIndex = activePlayingIndex.coerceIn(0, playlist.lastIndex)
@@ -295,7 +329,7 @@ private fun WhisperPlayRoot(
             onSelectIndex = { newIdx -> playingIndex = newIdx },
             onBack = { playingIndex = null },
             onRequestGenerateSubtitle = { target ->
-                val matchingItem = videos.firstOrNull { it.key == target.key }
+                val matched = activeVideos.firstOrNull { it.key == target.key }
                 startSubtitleGeneration(
                     SubtitleJobRequest(
                         videoUriString = target.uri.toString(),
@@ -303,60 +337,56 @@ private fun WhisperPlayRoot(
                         videoTitle = target.title,
                         modelId = settings.selectedModelId,
                         languageCode = settings.defaultLanguageCode,
-                        parentTreeUriString = matchingItem?.parentTreeUri?.toString(),
+                        targetDirectoryPath = matched?.parentDirectoryPath,
                     ),
                 )
             },
         )
     } else {
+        // Hardware Back navigates up to parent directory inside the built-in explorer
+        val parentPath = listing?.parentPath
+        if (hasStoragePermission && parentPath != null) {
+            BackHandler { navigateToPath(parentPath) }
+        }
+
         LibraryScreen(
-            videos = videos,
-            linkedFolders = linkedFolders,
+            hasStoragePermission = hasStoragePermission,
+            listing = listing,
+            shortcuts = shortcuts,
+            sortOrder = sortOrder,
             settings = settings,
             installedModelIds = installedModelIds,
             modelDownloadState = downloadState,
             subtitleJobState = subtitleJobState,
             queuedVideoKeys = queuedVideoKeys,
-            onReadSubtitleText = { video ->
-                val cached = container.subtitleCache.getCachedSrt(video.key)
-                    ?.let { file -> runCatching { file.readText(Charsets.UTF_8) }.getOrNull() }
-                cached ?: video.siblingSrtUri?.let { srtUri ->
-                    runCatching {
-                        context.contentResolver.openInputStream(srtUri)?.bufferedReader(Charsets.UTF_8)?.use {
-                            it.readText()
-                        }
-                    }.getOrNull()
-                }
-            },
-            onPickFolder = {
-                openFolderLauncher.launch(null)
-            },
-            onRemoveFolder = { folder ->
-                val remaining = savedFolderTreeStrings.filterNot { it == folder.treeUri.toString() }
-                scope.launch { container.settingsRepository.setSavedFolderTreeUris(remaining) }
-            },
-            onPickVideos = {
-                openVideosLauncher.launch(arrayOf("video/mp4", "video/*"))
+            onRequestStoragePermission = { requestStoragePermission() },
+            onNavigateToPath = { path -> navigateToPath(path) },
+            onNavigateUp = { parentPath?.let(::navigateToPath) },
+            onRefresh = { refreshTick++ },
+            onCycleSortOrder = {
+                val values = ExplorerSortOrder.entries
+                sortOrder = values[(sortOrder.ordinal + 1) % values.size]
             },
             onPlayVideo = { index -> playingIndex = index },
-            onGenerateSubtitle = { video ->
+            onGenerateSubtitle = { video: ExplorerVideoItem ->
                 startSubtitleGeneration(
                     SubtitleJobRequest(
-                        videoUriString = video.uri.toString(),
+                        videoUriString = Uri.fromFile(File(video.filePath)).toString(),
                         videoKey = video.key,
                         videoTitle = video.displayName,
                         modelId = settings.selectedModelId,
                         languageCode = settings.defaultLanguageCode,
-                        parentTreeUriString = video.parentTreeUri?.toString(),
+                        targetDirectoryPath = video.parentDirectoryPath,
                     ),
                 )
             },
+            onReadSubtitleText = { video ->
+                val sibling = video.siblingSrtPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                val targetFile = sibling ?: container.subtitleCache.getCachedSrt(video.key)
+                targetFile?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() }
+            },
             onCancelSubtitleJob = { SubtitleForegroundService.cancelAll(context) },
             onDismissJobStatus = { container.subtitleOrchestrator.resetIfFinished() },
-            onRemoveVideo = { target ->
-                val remaining = savedUriStrings.filterNot { it == target.uri.toString() }
-                scope.launch { container.settingsRepository.setSavedVideoUris(remaining) }
-            },
             onDoubleTapSeekChange = { sec ->
                 scope.launch { container.settingsRepository.setDoubleTapSeekSeconds(sec) }
             },

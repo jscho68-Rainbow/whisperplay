@@ -70,10 +70,10 @@ class SubtitleGenerationOrchestratorTest {
             override fun exportSrt(
                 videoTitle: String,
                 srtContent: String,
-                parentTreeUriString: String?,
+                targetDirectoryPath: String?,
             ): String {
                 exportedTitles.add(videoTitle)
-                return if (parentTreeUriString != null) {
+                return if (targetDirectoryPath != null) {
                     "Videos/${videoTitle.substringBeforeLast('.')}.srt"
                 } else {
                     "Documents/WhisperPlay/${videoTitle.substringBeforeLast('.')}.srt"

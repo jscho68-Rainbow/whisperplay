@@ -1,5 +1,7 @@
 package com.whisperplay.feature.library
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,30 +16,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,25 +73,28 @@ import com.whisperplay.core.settings.AppSettings
 import com.whisperplay.core.settings.SupportedLanguages
 import com.whisperplay.core.worker.SubtitleJobState
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
-    videos: List<LibraryVideoItem>,
-    linkedFolders: List<LinkedFolder> = emptyList(),
+    hasStoragePermission: Boolean,
+    listing: ExplorerDirectoryListing?,
+    shortcuts: List<ExplorerShortcut>,
+    sortOrder: ExplorerSortOrder,
     settings: AppSettings,
     installedModelIds: Set<String>,
     modelDownloadState: ModelDownloadState,
     subtitleJobState: SubtitleJobState,
-    queuedVideoKeys: Set<String> = emptySet(),
-    onReadSubtitleText: (LibraryVideoItem) -> String? = { null },
-    onPickFolder: () -> Unit = {},
-    onRemoveFolder: (LinkedFolder) -> Unit = {},
-    onPickVideos: () -> Unit,
+    queuedVideoKeys: Set<String>,
+    onRequestStoragePermission: () -> Unit,
+    onNavigateToPath: (String) -> Unit,
+    onNavigateUp: () -> Unit,
+    onRefresh: () -> Unit,
+    onCycleSortOrder: () -> Unit,
     onPlayVideo: (Int) -> Unit,
-    onGenerateSubtitle: (LibraryVideoItem) -> Unit,
+    onGenerateSubtitle: (ExplorerVideoItem) -> Unit,
+    onReadSubtitleText: (ExplorerVideoItem) -> String?,
     onCancelSubtitleJob: () -> Unit,
     onDismissJobStatus: () -> Unit,
-    onRemoveVideo: (LibraryVideoItem) -> Unit,
     onDoubleTapSeekChange: (Int) -> Unit,
     onLanguageChange: (String) -> Unit,
     onSubtitleFontSizeChange: (Int) -> Unit,
@@ -98,7 +105,7 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var previewSubtitleDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var previewSubtitleDialog by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     val activeModelInstalled = installedModelIds.contains(settings.selectedModelId)
 
     Scaffold(
@@ -109,27 +116,33 @@ fun LibraryScreen(
                     Column {
                         Text("WhisperPlay", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "언어: ${SupportedLanguages.labelFor(settings.defaultLanguageCode)} · 더블탭 ${settings.doubleTapSeekSeconds}초",
+                            text = "언어: ${SupportedLanguages.labelFor(settings.defaultLanguageCode)} · 더블탭 ${settings.doubleTapSeekSeconds}초 · ${sortOrder.label}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
                 actions = {
-                    IconButton(onClick = onPickVideos) {
-                        Icon(Icons.Default.Add, contentDescription = "개별 MP4 파일 추가")
+                    if (hasStoragePermission) {
+                        IconButton(onClick = onCycleSortOrder) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = "정렬 기준 변경 (${sortOrder.label})",
+                            )
+                        }
+                        IconButton(onClick = onRefresh) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "새로고침",
+                            )
+                        }
                     }
                     IconButton(onClick = { showSettingsSheet = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "설정 및 모델 관리")
                     }
                 },
-            )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = onPickFolder,
-                icon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
-                text = { Text("폴더 추가") },
             )
         },
     ) { innerPadding ->
@@ -138,13 +151,12 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            // Prompt user to download the selected Whisper model if not yet installed
             if (!activeModelInstalled) {
                 val spec = ModelCatalog.findById(settings.selectedModelId)
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     ),
@@ -152,7 +164,7 @@ fun LibraryScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
+                            .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -162,7 +174,7 @@ fun LibraryScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "${spec.displayName} (약 ${spec.approxSizeMb}MB)을 다운로드하면 인터넷 없이 자동 자막 생성이 가능합니다.",
+                                text = "${spec.displayName} (약 ${spec.approxSizeMb}MB) 다운로드 후 오프라인 자막 생성 가능",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -174,114 +186,154 @@ fun LibraryScreen(
                 }
             }
 
-            // Live Subtitle Generation Job Status Banner
             SubtitleJobBanner(
                 state = subtitleJobState,
                 onCancel = onCancelSubtitleJob,
                 onDismiss = onDismissJobStatus,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
             )
 
-            // Linked folders strip (SRT files are saved directly inside these folders)
-            if (linkedFolders.isNotEmpty()) {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    linkedFolders.forEach { folder ->
-                        InputChip(
-                            selected = true,
-                            onClick = { onRemoveFolder(folder) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Folder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            trailingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "폴더 연결 해제",
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = { Text("${folder.displayName} (.srt 동일 폴더 저장)") },
-                        )
-                    }
-                }
-            }
-
-            if (videos.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.VideoFile,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = "동영상 폴더를 추가해 주세요",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "하단 '폴더 추가'로 동영상 폴더를 선택하면 폴더 안의 MP4가 자동 등록되고, 생성된 자막(.srt)이 동영상과 정확히 같은 폴더에 저장됩니다.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    OutlinedButton(onClick = onPickVideos) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("개별 MP4 파일만 추가")
-                    }
-                }
-            } else {
-                LazyColumn(
+            if (!hasStoragePermission) {
+                StoragePermissionOnboarding(
+                    onRequestPermission = onRequestStoragePermission,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 8.dp,
-                        bottom = 88.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    itemsIndexed(videos, key = { _, item -> item.key }) { index, video ->
-                        val isBusy = when (subtitleJobState) {
-                            is SubtitleJobState.ExtractingAudio -> subtitleJobState.videoKey == video.key
-                            is SubtitleJobState.Transcribing -> subtitleJobState.videoKey == video.key
-                            else -> false
+                )
+            } else {
+                // Quick folder shortcuts bar
+                if (shortcuts.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        shortcuts.forEach { shortcut ->
+                            val isSelected = listing?.currentPath == shortcut.path
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { onNavigateToPath(shortcut.path) },
+                                label = { Text(shortcut.label) },
+                            )
                         }
-                        val isQueued = video.key in queuedVideoKeys
-                        VideoCard(
-                            video = video,
-                            isGenerating = isBusy,
-                            isQueued = isQueued,
-                            onPlay = { onPlayVideo(index) },
-                            onGenerateSubtitle = { onGenerateSubtitle(video) },
-                            onPreviewSubtitle = {
-                                val text = onReadSubtitleText(video) ?: "(자막 내용이 비어 있습니다)"
-                                val location = video.folderDisplayName?.let { "$it 폴더" }
-                                    ?: "Documents/WhisperPlay"
-                                previewSubtitleDialog = "${video.displayName}\n[$location]" to text
-                            },
-                            onRemove = { onRemoveVideo(video) },
-                        )
+                    }
+                }
+
+                // Current directory breadcrumb bar + Up button
+                if (listing != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (listing.parentPath != null) {
+                                IconButton(
+                                    onClick = onNavigateUp,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "상위 폴더로 이동",
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(
+                                text = FileExplorerEngine.formatBreadcrumb(
+                                    listing.rootPath,
+                                    listing.currentPath,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "폴더 ${listing.folders.size} · 영상 ${listing.videos.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    if (listing.folders.isEmpty() && listing.videos.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(32.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(56.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "이 폴더에 동영상이나 하위 폴더가 없습니다",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 14.dp,
+                                end = 14.dp,
+                                top = 8.dp,
+                                bottom = 24.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(listing.folders, key = { "dir:${it.path}" }) { folder ->
+                                FolderRowCard(
+                                    folder = folder,
+                                    onClick = { onNavigateToPath(folder.path) },
+                                )
+                            }
+
+                            itemsIndexed(listing.videos, key = { _, item -> "vid:${item.filePath}" }) { index, video ->
+                                val isBusy = when (subtitleJobState) {
+                                    is SubtitleJobState.ExtractingAudio -> subtitleJobState.videoKey == video.key
+                                    is SubtitleJobState.Transcribing -> subtitleJobState.videoKey == video.key
+                                    else -> false
+                                }
+                                val isQueued = video.key in queuedVideoKeys
+                                ExplorerVideoCard(
+                                    video = video,
+                                    isGenerating = isBusy,
+                                    isQueued = isQueued,
+                                    onPlay = { onPlayVideo(index) },
+                                    onGenerateSubtitle = { onGenerateSubtitle(video) },
+                                    onPreviewSubtitle = {
+                                        val content = onReadSubtitleText(video) ?: "(자막 내용이 비어 있습니다)"
+                                        val location = video.siblingSrtPath
+                                            ?: "${video.parentDirectoryPath}/${video.displayName.substringBeforeLast('.')}.srt"
+                                        previewSubtitleDialog = Triple(video.displayName, location, content)
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -289,10 +341,7 @@ fun LibraryScreen(
     }
 
     if (previewSubtitleDialog != null) {
-        val (titleWithLoc, srtContent) = previewSubtitleDialog!!
-        val titleParts = titleWithLoc.split("\n", limit = 2)
-        val title = titleParts.firstOrNull().orEmpty()
-        val locLabel = titleParts.getOrNull(1)?.removeSurrounding("[", "]") ?: "Documents/WhisperPlay"
+        val (title, locationPath, srtContent) = previewSubtitleDialog!!
         AlertDialog(
             onDismissRequest = { previewSubtitleDialog = null },
             title = {
@@ -310,7 +359,7 @@ fun LibraryScreen(
                         .verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        text = "저장 위치: $locLabel",
+                        text = locationPath,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -351,16 +400,106 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun VideoCard(
-    video: LibraryVideoItem,
+private fun StoragePermissionOnboarding(
+    onRequestPermission: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = Icons.Default.FolderOpen,
+            contentDescription = null,
+            modifier = Modifier.size(72.dp),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "내장 파일 탐색기 권한이 필요합니다",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "스마트폰의 모든 동영상 폴더를 바로 탐색하고, 생성된 자막(.srt)을 동영상과 정확히 같은 폴더에 저장하기 위해 '모든 파일 접근 권한'을 1회 허용해 주세요.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(onClick = onRequestPermission) {
+            Text("파일 접근 권한 허용하기")
+        }
+    }
+}
+
+@Composable
+private fun FolderRowCard(
+    folder: ExplorerFolderItem,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = buildList {
+                    if (folder.videoCount > 0) add("동영상 ${folder.videoCount}개")
+                    if (folder.subFolderCount > 0) add("폴더 ${folder.subFolderCount}개")
+                }.joinToString(" · ").ifEmpty { "비어 있음" }
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (folder.videoCount > 0) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExplorerVideoCard(
+    video: ExplorerVideoItem,
     isGenerating: Boolean,
     isQueued: Boolean,
     onPlay: () -> Unit,
     onGenerateSubtitle: () -> Unit,
     onPreviewSubtitle: () -> Unit,
-    onRemove: () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onPlay),
+    ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -380,17 +519,16 @@ private fun VideoCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val sizeText = video.fileSizeBytes?.let { formatBytes(it) } ?: "크기 확인 중"
-                    val folderPrefix = video.folderDisplayName?.let { "$it · " } ?: ""
+                    val sizeText = formatBytes(video.fileSizeBytes)
                     val subStatus = when {
                         isGenerating -> "백그라운드 자막 생성 중..."
                         isQueued -> "자막 생성 대기 중"
-                        video.hasSubtitle && video.folderDisplayName != null -> "자막 준비됨 (동일 폴더 .srt)"
-                        video.hasSubtitle -> "자막 준비됨 (Documents/WhisperPlay)"
+                        video.siblingSrtPath != null -> "자막 준비됨 (동일 폴더 .srt)"
+                        video.hasSubtitle -> "자막 준비됨"
                         else -> "자막 없음"
                     }
                     Text(
-                        text = "$folderPrefix$sizeText · $subStatus",
+                        text = "$sizeText · $subStatus",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (video.hasSubtitle || isGenerating) {
                             MaterialTheme.colorScheme.primary
@@ -405,15 +543,6 @@ private fun VideoCard(
                             imageVector = Icons.Default.Description,
                             contentDescription = "자막 미리보기",
                             tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-                if (video.parentTreeUri == null) {
-                    IconButton(onClick = onRemove) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "목록에서 제거",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -546,7 +675,7 @@ private fun SubtitleJobBanner(
                             )
                             if (!state.exportedPath.isNullOrBlank()) {
                                 Text(
-                                    text = "내 파일 저장됨: ${state.exportedPath}",
+                                    text = "저장됨: ${state.exportedPath}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )

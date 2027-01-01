@@ -60,7 +60,7 @@ data class SubtitleJobRequest(
     val videoTitle: String,
     val modelId: String,
     val languageCode: String,
-    val parentTreeUriString: String? = null,
+    val targetDirectoryPath: String? = null,
 )
 
 class SubtitleGenerationOrchestrator(
@@ -247,7 +247,7 @@ class SubtitleGenerationOrchestrator(
                     subtitleExporter?.exportSrt(
                         videoTitle = request.videoTitle,
                         srtContent = srtText,
-                        parentTreeUriString = request.parentTreeUriString,
+                        targetDirectoryPath = request.targetDirectoryPath,
                     )
                 }.getOrNull()
             }

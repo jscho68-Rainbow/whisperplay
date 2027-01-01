@@ -13,16 +13,14 @@ import kotlinx.coroutines.flow.map
 
 interface SettingsRepository {
     val settingsFlow: Flow<AppSettings>
-    val savedVideoUrisFlow: Flow<List<String>>
-    val savedFolderTreeUrisFlow: Flow<List<String>>
+    val lastExplorerPathFlow: Flow<String?>
 
     suspend fun setDoubleTapSeekSeconds(seconds: Int)
     suspend fun setDefaultLanguageCode(code: String)
     suspend fun setSelectedModelId(modelId: String)
     suspend fun setSubtitleFontSizeSp(sizeSp: Int)
     suspend fun setSubtitlesEnabledByDefault(enabled: Boolean)
-    suspend fun setSavedVideoUris(uris: List<String>)
-    suspend fun setSavedFolderTreeUris(uris: List<String>)
+    suspend fun setLastExplorerPath(path: String)
 }
 
 private val Context.whisperPlaySettingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -39,24 +37,12 @@ class DataStoreSettingsRepository(
         val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
         val SUBTITLE_FONT_SIZE_SP = intPreferencesKey("subtitle_font_size_sp")
         val SUBTITLES_ENABLED_BY_DEFAULT = booleanPreferencesKey("subtitles_enabled_by_default")
-        val SAVED_VIDEO_URIS = stringPreferencesKey("saved_video_uris")
-        val SAVED_FOLDER_TREE_URIS = stringPreferencesKey("saved_folder_tree_uris")
+        val LAST_EXPLORER_PATH = stringPreferencesKey("last_explorer_path")
     }
 
-    override val savedVideoUrisFlow: Flow<List<String>> =
+    override val lastExplorerPathFlow: Flow<String?> =
         context.whisperPlaySettingsDataStore.data.map { prefs ->
-            prefs[Keys.SAVED_VIDEO_URIS]
-                ?.split('\n')
-                ?.filter { it.isNotBlank() }
-                ?: emptyList()
-        }
-
-    override val savedFolderTreeUrisFlow: Flow<List<String>> =
-        context.whisperPlaySettingsDataStore.data.map { prefs ->
-            prefs[Keys.SAVED_FOLDER_TREE_URIS]
-                ?.split('\n')
-                ?.filter { it.isNotBlank() }
-                ?: emptyList()
+            prefs[Keys.LAST_EXPLORER_PATH]?.takeIf { it.isNotBlank() }
         }
 
     override val settingsFlow: Flow<AppSettings> =
@@ -96,15 +82,9 @@ class DataStoreSettingsRepository(
         context.whisperPlaySettingsDataStore.edit { it[Keys.SUBTITLES_ENABLED_BY_DEFAULT] = enabled }
     }
 
-    override suspend fun setSavedVideoUris(uris: List<String>) {
+    override suspend fun setLastExplorerPath(path: String) {
         context.whisperPlaySettingsDataStore.edit { prefs ->
-            prefs[Keys.SAVED_VIDEO_URIS] = uris.distinct().joinToString("\n")
-        }
-    }
-
-    override suspend fun setSavedFolderTreeUris(uris: List<String>) {
-        context.whisperPlaySettingsDataStore.edit { prefs ->
-            prefs[Keys.SAVED_FOLDER_TREE_URIS] = uris.distinct().joinToString("\n")
+            prefs[Keys.LAST_EXPLORER_PATH] = path
         }
     }
 }

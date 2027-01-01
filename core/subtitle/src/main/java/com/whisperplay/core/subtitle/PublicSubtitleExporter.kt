@@ -2,23 +2,21 @@ package com.whisperplay.core.subtitle
 
 import android.content.ContentValues
 import android.content.Context
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.documentfile.provider.DocumentFile
 import java.io.File
 
 interface SubtitleExporter {
     /**
-     * Exports [srtContent] alongside the source video when [parentTreeUriString] is provided,
-     * otherwise falls back to a public Documents/WhisperPlay folder.
+     * Exports [srtContent] directly into [targetDirectoryPath] (same folder as the video)
+     * when available, otherwise falls back to public Documents/WhisperPlay.
      * Returns a human-readable destination label on success, or null if export fails.
      */
     fun exportSrt(
         videoTitle: String,
         srtContent: String,
-        parentTreeUriString: String? = null,
+        targetDirectoryPath: String? = null,
     ): String?
 }
 
@@ -29,23 +27,19 @@ class MediaStoreSubtitleExporter(
     override fun exportSrt(
         videoTitle: String,
         srtContent: String,
-        parentTreeUriString: String?,
+        targetDirectoryPath: String?,
     ): String? {
         val fileName = buildSrtFileName(videoTitle)
 
-        // 1. Prefer writing directly into the video's own SAF folder when tree permission exists
-        if (!parentTreeUriString.isNullOrBlank()) {
-            val savedInSameFolder = exportIntoDocumentTree(
-                treeUri = Uri.parse(parentTreeUriString),
-                fileName = fileName,
-                srtContent = srtContent,
-            )
-            if (savedInSameFolder != null) {
-                return savedInSameFolder
+        // 1. Write directly into the video's exact filesystem folder (same folder as MP4)
+        if (!targetDirectoryPath.isNullOrBlank()) {
+            val savedDirectly = exportIntoDirectory(File(targetDirectoryPath), fileName, srtContent)
+            if (savedDirectly != null) {
+                return savedDirectly
             }
         }
 
-        // 2. Fallback for single-file picks without parent directory write access
+        // 2. Fallback when opened via opaque external URI without direct directory access
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             exportViaMediaStore(fileName, srtContent)
         } else {
@@ -53,31 +47,18 @@ class MediaStoreSubtitleExporter(
         }
     }
 
-    private fun exportIntoDocumentTree(
-        treeUri: Uri,
+    private fun exportIntoDirectory(
+        directory: File,
         fileName: String,
         srtContent: String,
     ): String? {
-        val dir = DocumentFile.fromTreeUri(context, treeUri) ?: return null
-        if (!dir.exists() || !dir.isDirectory || !dir.canWrite()) return null
-
-        // Overwrite existing .srt with the exact same name in the video folder
-        dir.findFile(fileName)?.delete()
-
-        // Use application/octet-stream so ExternalStorageProvider preserves exact ".srt" extension
-        val created = dir.createFile("application/octet-stream", fileName) ?: return null
-        return try {
-            context.contentResolver.openOutputStream(created.uri, "wt")?.use { out ->
-                out.write(srtContent.toByteArray(Charsets.UTF_8))
-                out.flush()
-            } ?: return null
-
-            val folderLabel = dir.name?.takeIf { it.isNotBlank() } ?: "동영상 폴더"
+        if (!directory.exists() || !directory.isDirectory) return null
+        val targetFile = File(directory, fileName)
+        return runCatching {
+            targetFile.writeText(srtContent, Charsets.UTF_8)
+            val folderLabel = directory.name.ifBlank { "동영상 폴더" }
             "$folderLabel/$fileName"
-        } catch (_: Throwable) {
-            runCatching { created.delete() }
-            null
-        }
+        }.getOrNull()
     }
 
     private fun exportViaMediaStore(fileName: String, srtContent: String): String? {
