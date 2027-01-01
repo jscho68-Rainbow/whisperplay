@@ -30,6 +30,7 @@ include(
     ":core:model",
     ":core:whisper",
     ":core:sensevoice",
+    ":core:translator",
     ":core:worker",
     ":feature:library",
     ":feature:player",

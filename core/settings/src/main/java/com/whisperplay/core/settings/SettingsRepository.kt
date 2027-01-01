@@ -18,8 +18,10 @@ interface SettingsRepository {
     suspend fun setDoubleTapSeekSeconds(seconds: Int)
     suspend fun setDefaultLanguageCode(code: String)
     suspend fun setSttEngineMode(mode: SttEngineMode)
+    suspend fun setTranslateToKorean(enabled: Boolean)
     suspend fun setSelectedModelId(modelId: String)
     suspend fun setSubtitleFontSizeSp(sizeSp: Int)
+    suspend fun setSubtitleBgAlphaPercent(alphaPercent: Int)
     suspend fun setSubtitlesEnabledByDefault(enabled: Boolean)
     suspend fun setLastExplorerPath(path: String)
 }
@@ -36,8 +38,10 @@ class DataStoreSettingsRepository(
         val DOUBLE_TAP_SEEK_SECONDS = intPreferencesKey("double_tap_seek_seconds")
         val DEFAULT_LANGUAGE_CODE = stringPreferencesKey("default_language_code")
         val STT_ENGINE_MODE = stringPreferencesKey("stt_engine_mode")
+        val TRANSLATE_TO_KOREAN = booleanPreferencesKey("translate_to_korean")
         val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
         val SUBTITLE_FONT_SIZE_SP = intPreferencesKey("subtitle_font_size_sp")
+        val SUBTITLE_BG_ALPHA_PERCENT = intPreferencesKey("subtitle_bg_alpha_percent")
         val SUBTITLES_ENABLED_BY_DEFAULT = booleanPreferencesKey("subtitles_enabled_by_default")
         val LAST_EXPLORER_PATH = stringPreferencesKey("last_explorer_path")
     }
@@ -55,10 +59,13 @@ class DataStoreSettingsRepository(
                 defaultLanguageCode = prefs[Keys.DEFAULT_LANGUAGE_CODE]
                     ?: AppSettings.DEFAULT_LANGUAGE_CODE,
                 sttEngineMode = SttEngineMode.fromId(prefs[Keys.STT_ENGINE_MODE]),
+                translateToKorean = prefs[Keys.TRANSLATE_TO_KOREAN] ?: true,
                 selectedModelId = prefs[Keys.SELECTED_MODEL_ID]
                     ?: AppSettings.DEFAULT_MODEL_ID,
                 subtitleFontSizeSp = prefs[Keys.SUBTITLE_FONT_SIZE_SP]
                     ?: AppSettings.DEFAULT_SUBTITLE_FONT_SIZE_SP,
+                subtitleBgAlphaPercent = prefs[Keys.SUBTITLE_BG_ALPHA_PERCENT]
+                    ?: AppSettings.DEFAULT_SUBTITLE_BG_ALPHA_PERCENT,
                 subtitlesEnabledByDefault = prefs[Keys.SUBTITLES_ENABLED_BY_DEFAULT] ?: true,
             )
         }
@@ -76,13 +83,22 @@ class DataStoreSettingsRepository(
         context.whisperPlaySettingsDataStore.edit { it[Keys.STT_ENGINE_MODE] = mode.id }
     }
 
+    override suspend fun setTranslateToKorean(enabled: Boolean) {
+        context.whisperPlaySettingsDataStore.edit { it[Keys.TRANSLATE_TO_KOREAN] = enabled }
+    }
+
     override suspend fun setSelectedModelId(modelId: String) {
         context.whisperPlaySettingsDataStore.edit { it[Keys.SELECTED_MODEL_ID] = modelId }
     }
 
     override suspend fun setSubtitleFontSizeSp(sizeSp: Int) {
-        val clamped = sizeSp.coerceIn(10, 40)
+        val clamped = sizeSp.coerceIn(AppSettings.MIN_SUBTITLE_FONT_SIZE_SP, AppSettings.MAX_SUBTITLE_FONT_SIZE_SP)
         context.whisperPlaySettingsDataStore.edit { it[Keys.SUBTITLE_FONT_SIZE_SP] = clamped }
+    }
+
+    override suspend fun setSubtitleBgAlphaPercent(alphaPercent: Int) {
+        val clamped = alphaPercent.coerceIn(0, 80)
+        context.whisperPlaySettingsDataStore.edit { it[Keys.SUBTITLE_BG_ALPHA_PERCENT] = clamped }
     }
 
     override suspend fun setSubtitlesEnabledByDefault(enabled: Boolean) {

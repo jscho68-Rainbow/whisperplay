@@ -306,8 +306,12 @@ private fun WhisperPlayRoot(
                         modelId = settings.selectedModelId,
                         languageCode = settings.defaultLanguageCode,
                         engineMode = settings.sttEngineMode,
+                        translateToKorean = settings.translateToKorean,
                     ),
                 )
+            },
+            onChangeSubtitleFontSize = { newSize ->
+                scope.launch { container.settingsRepository.setSubtitleFontSizeSp(newSize) }
             },
         )
     } else if (activePlayingIndex != null && activeVideos.isNotEmpty()) {
@@ -339,9 +343,13 @@ private fun WhisperPlayRoot(
                         modelId = settings.selectedModelId,
                         languageCode = settings.defaultLanguageCode,
                         engineMode = settings.sttEngineMode,
+                        translateToKorean = settings.translateToKorean,
                         targetDirectoryPath = matched?.parentDirectoryPath,
                     ),
                 )
+            },
+            onChangeSubtitleFontSize = { newSize ->
+                scope.launch { container.settingsRepository.setSubtitleFontSizeSp(newSize) }
             },
         )
     } else {
@@ -379,6 +387,7 @@ private fun WhisperPlayRoot(
                         modelId = settings.selectedModelId,
                         languageCode = settings.defaultLanguageCode,
                         engineMode = settings.sttEngineMode,
+                        translateToKorean = settings.translateToKorean,
                         targetDirectoryPath = video.parentDirectoryPath,
                     ),
                 )
@@ -402,8 +411,14 @@ private fun WhisperPlayRoot(
             onEngineModeChange = { mode ->
                 scope.launch { container.settingsRepository.setSttEngineMode(mode) }
             },
+            onTranslateToKoreanChange = { enabled ->
+                scope.launch { container.settingsRepository.setTranslateToKorean(enabled) }
+            },
             onSubtitleFontSizeChange = { sizeSp ->
                 scope.launch { container.settingsRepository.setSubtitleFontSizeSp(sizeSp) }
+            },
+            onSubtitleBgAlphaChange = { alpha ->
+                scope.launch { container.settingsRepository.setSubtitleBgAlphaPercent(alpha) }
             },
             onSubtitlesDefaultChange = { enabled ->
                 scope.launch { container.settingsRepository.setSubtitlesEnabledByDefault(enabled) }

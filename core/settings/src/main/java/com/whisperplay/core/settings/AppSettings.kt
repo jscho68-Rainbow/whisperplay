@@ -74,8 +74,10 @@ data class AppSettings(
     val doubleTapSeekSeconds: Int = DEFAULT_DOUBLE_TAP_SEEK_SECONDS,
     val defaultLanguageCode: String = DEFAULT_LANGUAGE_CODE,
     val sttEngineMode: SttEngineMode = SttEngineMode.AUTO,
+    val translateToKorean: Boolean = true,
     val selectedModelId: String = DEFAULT_MODEL_ID,
     val subtitleFontSizeSp: Int = DEFAULT_SUBTITLE_FONT_SIZE_SP,
+    val subtitleBgAlphaPercent: Int = DEFAULT_SUBTITLE_BG_ALPHA_PERCENT,
     val subtitlesEnabledByDefault: Boolean = true,
 ) {
     companion object {
@@ -83,9 +85,17 @@ data class AppSettings(
         const val DEFAULT_LANGUAGE_CODE = "auto"
         const val DEFAULT_MODEL_ID = "small-q5_1"
         const val DEFAULT_SUBTITLE_FONT_SIZE_SP = 18
+        const val DEFAULT_SUBTITLE_BG_ALPHA_PERCENT = 20
+        const val MIN_SUBTITLE_FONT_SIZE_SP = 10
+        const val MAX_SUBTITLE_FONT_SIZE_SP = 36
 
         val DOUBLE_TAP_SEEK_OPTIONS = listOf(5, 10, 15, 30)
         val SUBTITLE_FONT_SIZE_OPTIONS = listOf(14, 18, 22, 26)
+        val SUBTITLE_BG_ALPHA_OPTIONS = listOf(
+            0 to "투명 (그림자만)",
+            20 to "아주 옅게 (추천)",
+            45 to "반투명",
+        )
     }
 }
 

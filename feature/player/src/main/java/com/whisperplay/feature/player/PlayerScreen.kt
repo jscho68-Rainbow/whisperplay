@@ -1,8 +1,14 @@
 package com.whisperplay.feature.player
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -53,12 +59,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,11 +117,30 @@ fun PlayerScreen(
     onSelectIndex: (Int) -> Unit,
     onBack: () -> Unit,
     onRequestGenerateSubtitle: ((PlayableVideo) -> Unit)? = null,
+    onChangeSubtitleFontSize: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val minSwipeThresholdPx = with(density) { 120.dp.toPx() }
+
+    // Enter immersive fullscreen so subtitles sit cleanly at the very bottom edge
+    DisposableEffect(context) {
+        val activity = context.findActivity()
+        val window = activity?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     val currentVideo = playlist.getOrNull(currentIndex)
     if (currentVideo == null) {
@@ -378,35 +406,43 @@ fun PlayerScreen(
             },
         )
 
-        // Guaranteed Compose Subtitle Overlay synced to playback position
+        // Guaranteed Compose Subtitle Overlay pinned cleanly at the bottom edge with translucent styling
         val activeSubtitleText = if (subtitlesEnabled) {
             SubtitleTimeline.findActiveText(parsedSubtitles, currentPositionMs)
         } else {
             null
         }
         if (!activeSubtitleText.isNullOrBlank()) {
+            val bgAlpha = (settings.subtitleBgAlphaPercent / 100f).coerceIn(0f, 0.8f)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
-                        start = 20.dp,
-                        end = 20.dp,
-                        bottom = if (showControls) 104.dp else 32.dp,
+                        start = 12.dp,
+                        end = 12.dp,
+                        bottom = if (showControls) 64.dp else 6.dp,
                     ),
-                contentAlignment = Alignment.Center,
+                contentAlignment = Alignment.BottomCenter,
             ) {
                 Surface(
-                    color = Color.Black.copy(alpha = 0.74f),
-                    shape = RoundedCornerShape(10.dp),
+                    color = if (bgAlpha > 0f) Color.Black.copy(alpha = bgAlpha) else Color.Transparent,
+                    shape = RoundedCornerShape(6.dp),
                 ) {
                     Text(
                         text = activeSubtitleText,
                         color = Color.White,
-                        fontSize = settings.subtitleFontSizeSp.sp,
-                        lineHeight = (settings.subtitleFontSizeSp * 1.35f).sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        style = TextStyle(
+                            fontSize = settings.subtitleFontSizeSp.sp,
+                            lineHeight = (settings.subtitleFontSizeSp * 1.22f).sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            shadow = Shadow(
+                                color = Color.Black.copy(alpha = 0.95f),
+                                offset = Offset(1.5f, 1.5f),
+                                blurRadius = 5f,
+                            ),
+                        ),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                     )
                 }
             }
@@ -556,6 +592,30 @@ fun PlayerScreen(
                                 Color.White.copy(alpha = 0.7f)
                             },
                         )
+                    }
+                    if (onChangeSubtitleFontSize != null) {
+                        TextButton(
+                            onClick = {
+                                val smaller = (settings.subtitleFontSizeSp - 2)
+                                    .coerceAtLeast(AppSettings.MIN_SUBTITLE_FONT_SIZE_SP)
+                                onChangeSubtitleFontSize(smaller)
+                                boundaryToastMessage = "자막 크기: ${smaller}sp"
+                                controlsHideToken++
+                            },
+                        ) {
+                            Text("A-", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(
+                            onClick = {
+                                val larger = (settings.subtitleFontSizeSp + 2)
+                                    .coerceAtMost(AppSettings.MAX_SUBTITLE_FONT_SIZE_SP)
+                                onChangeSubtitleFontSize(larger)
+                                boundaryToastMessage = "자막 크기: ${larger}sp"
+                                controlsHideToken++
+                            },
+                        ) {
+                            Text("A+", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
                     }
                     TextButton(
                         onClick = {
@@ -762,6 +822,15 @@ private fun DoubleTapOverlay(
             }
         }
     }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
 }
 
 private fun formatDurationMs(ms: Long): String {

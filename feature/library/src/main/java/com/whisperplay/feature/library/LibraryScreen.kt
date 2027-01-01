@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -63,9 +64,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.whisperplay.core.model.ModelCatalog
 import com.whisperplay.core.model.ModelDownloadState
 import com.whisperplay.core.model.SttModelFamily
@@ -103,7 +110,9 @@ fun LibraryScreen(
     onDoubleTapSeekChange: (Int) -> Unit,
     onLanguageChange: (String) -> Unit,
     onEngineModeChange: (SttEngineMode) -> Unit = {},
+    onTranslateToKoreanChange: (Boolean) -> Unit = {},
     onSubtitleFontSizeChange: (Int) -> Unit,
+    onSubtitleBgAlphaChange: (Int) -> Unit = {},
     onSubtitlesDefaultChange: (Boolean) -> Unit,
     onSelectModel: (String) -> Unit,
     onDownloadModel: (WhisperModelSpec) -> Unit,
@@ -348,6 +357,7 @@ fun LibraryScreen(
                                 val isBusy = when (subtitleJobState) {
                                     is SubtitleJobState.ExtractingAudio -> subtitleJobState.videoKey == video.key
                                     is SubtitleJobState.Transcribing -> subtitleJobState.videoKey == video.key
+                                    is SubtitleJobState.Translating -> subtitleJobState.videoKey == video.key
                                     is SubtitleJobState.SavingSrt -> subtitleJobState.videoKey == video.key
                                     else -> false
                                 }
@@ -424,7 +434,9 @@ fun LibraryScreen(
                 onDoubleTapSeekChange = onDoubleTapSeekChange,
                 onLanguageChange = onLanguageChange,
                 onEngineModeChange = onEngineModeChange,
+                onTranslateToKoreanChange = onTranslateToKoreanChange,
                 onSubtitleFontSizeChange = onSubtitleFontSizeChange,
+                onSubtitleBgAlphaChange = onSubtitleBgAlphaChange,
                 onSubtitlesDefaultChange = onSubtitlesDefaultChange,
                 onSelectModel = onSelectModel,
                 onDownloadModel = onDownloadModel,
@@ -677,6 +689,20 @@ private fun SubtitleJobBanner(
                     )
                 }
 
+                is SubtitleJobState.Translating -> {
+                    val pct = state.progressPercent.coerceIn(0, 100)
+                    ActiveProgressContent(
+                        activeStep = 3,
+                        stageLabel = "③ ${state.statusDetail}",
+                        percentText = if (pct == 0) "준비" else "$pct%",
+                        videoTitle = state.videoTitle,
+                        queuedCount = state.queuedCount,
+                        progressFraction = (pct / 100f).coerceIn(0f, 1f),
+                        indeterminate = pct == 0,
+                        onCancel = onCancel,
+                    )
+                }
+
                 is SubtitleJobState.SavingSrt -> {
                     ActiveProgressContent(
                         activeStep = 3,
@@ -767,7 +793,7 @@ private fun ActiveProgressContent(
         Text("→", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         StepPill(stepNumber = 2, label = "AI 자막 인식", activeStep = activeStep)
         Text("→", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        StepPill(stepNumber = 3, label = ".srt 저장", activeStep = activeStep)
+        StepPill(stepNumber = 3, label = "번역·저장", activeStep = activeStep)
     }
 
     Spacer(modifier = Modifier.height(8.dp))
@@ -864,7 +890,9 @@ private fun SettingsAndModelsSheet(
     onDoubleTapSeekChange: (Int) -> Unit,
     onLanguageChange: (String) -> Unit,
     onEngineModeChange: (SttEngineMode) -> Unit,
+    onTranslateToKoreanChange: (Boolean) -> Unit,
     onSubtitleFontSizeChange: (Int) -> Unit,
+    onSubtitleBgAlphaChange: (Int) -> Unit,
     onSubtitlesDefaultChange: (Boolean) -> Unit,
     onSelectModel: (String) -> Unit,
     onDownloadModel: (WhisperModelSpec) -> Unit,
@@ -979,19 +1007,107 @@ private fun SettingsAndModelsSheet(
             modifier = Modifier.padding(top = 4.dp),
         )
 
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "자막 한국어 자동 번역 (오프라인)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "외국어 음성을 인식한 뒤 모든 자막을 한국어로 번역해 저장합니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = settings.translateToKorean,
+                onCheckedChange = onTranslateToKoreanChange,
+            )
+        }
+
         Spacer(modifier = Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "자막 글자 크기",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "${settings.subtitleFontSizeSp}sp",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Slider(
+            value = settings.subtitleFontSizeSp.toFloat(),
+            onValueChange = { onSubtitleFontSizeChange(it.toInt()) },
+            valueRange = AppSettings.MIN_SUBTITLE_FONT_SIZE_SP.toFloat()..AppSettings.MAX_SUBTITLE_FONT_SIZE_SP.toFloat(),
+            steps = AppSettings.MAX_SUBTITLE_FONT_SIZE_SP - AppSettings.MIN_SUBTITLE_FONT_SIZE_SP - 1,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        // Live subtitle style preview
+        Surface(
+            color = Color(0xFF2B3A4A),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+        ) {
+            val previewAlpha = (settings.subtitleBgAlphaPercent / 100f).coerceIn(0f, 0.8f)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Surface(
+                    color = if (previewAlpha > 0f) Color.Black.copy(alpha = previewAlpha) else Color.Transparent,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+                ) {
+                    Text(
+                        text = "한국어 자막 미리보기입니다 (${settings.subtitleFontSizeSp}sp)",
+                        color = Color.White,
+                        style = TextStyle(
+                            fontSize = settings.subtitleFontSizeSp.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            shadow = Shadow(
+                                color = Color.Black.copy(alpha = 0.95f),
+                                offset = Offset(1.5f, 1.5f),
+                                blurRadius = 5f,
+                            ),
+                        ),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "자막 글자 크기",
+            text = "자막 배경 투명도",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(modifier = Modifier.height(6.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppSettings.SUBTITLE_FONT_SIZE_OPTIONS.forEach { sizeSp ->
+            AppSettings.SUBTITLE_BG_ALPHA_OPTIONS.forEach { (alphaPercent, label) ->
                 FilterChip(
-                    selected = settings.subtitleFontSizeSp == sizeSp,
-                    onClick = { onSubtitleFontSizeChange(sizeSp) },
-                    label = { Text("${sizeSp}sp") },
+                    selected = settings.subtitleBgAlphaPercent == alphaPercent,
+                    onClick = { onSubtitleBgAlphaChange(alphaPercent) },
+                    label = { Text(label) },
                 )
             }
         }

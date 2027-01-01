@@ -31,6 +31,7 @@ dependencies {
     implementation(project(":core:sensevoice"))
     implementation(project(":core:settings"))
     implementation(project(":core:subtitle"))
+    implementation(project(":core:translator"))
     implementation(project(":core:whisper"))
 
     implementation(libs.androidx.core.ktx)

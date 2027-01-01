@@ -70,6 +70,7 @@ class SubtitleForegroundService : Service() {
                 val modelId = intent.getStringExtra(EXTRA_MODEL_ID)
                 val languageCode = intent.getStringExtra(EXTRA_LANGUAGE_CODE)
                 val engineModeId = intent.getStringExtra(EXTRA_ENGINE_MODE)
+                val translateToKorean = intent.getBooleanExtra(EXTRA_TRANSLATE_TO_KOREAN, true)
                 val targetDirectoryPath = intent.getStringExtra(EXTRA_TARGET_DIR_PATH)
 
                 if (!uriStr.isNullOrBlank() && !key.isNullOrBlank() && !title.isNullOrBlank() && !modelId.isNullOrBlank()) {
@@ -91,6 +92,7 @@ class SubtitleForegroundService : Service() {
                             modelId = modelId,
                             languageCode = languageCode ?: "auto",
                             engineMode = SttEngineMode.fromId(engineModeId),
+                            translateToKorean = translateToKorean,
                             targetDirectoryPath = targetDirectoryPath,
                         ),
                     )
@@ -133,6 +135,21 @@ class SubtitleForegroundService : Service() {
                             val queueSuffix = if (state.queuedCount > 0) " · 대기 ${state.queuedCount}개" else ""
                             val notification = buildProgressNotification(
                                 title = "② ${state.engineLabel} $pct%$queueSuffix",
+                                text = state.videoTitle,
+                                progress = pct,
+                                indeterminate = pct == 0,
+                            )
+                            startOrUpdateForeground(nm, notification)
+                        }
+                    }
+
+                    is SubtitleJobState.Translating -> {
+                        val pct = state.progressPercent.coerceIn(0, 100)
+                        val stageKey = "translate:${state.videoKey}:${state.queuedCount}"
+                        if (shouldEmitProgressNotification(stageKey, pct)) {
+                            val queueSuffix = if (state.queuedCount > 0) " · 대기 ${state.queuedCount}개" else ""
+                            val notification = buildProgressNotification(
+                                title = "③ ${state.statusDetail} $pct%$queueSuffix",
                                 text = state.videoTitle,
                                 progress = pct,
                                 indeterminate = pct == 0,
@@ -376,6 +393,7 @@ class SubtitleForegroundService : Service() {
         private const val EXTRA_MODEL_ID = "model_id"
         private const val EXTRA_LANGUAGE_CODE = "language_code"
         private const val EXTRA_ENGINE_MODE = "engine_mode"
+        private const val EXTRA_TRANSLATE_TO_KOREAN = "translate_to_korean"
         private const val EXTRA_TARGET_DIR_PATH = "target_dir_path"
 
         fun enqueue(context: Context, request: SubtitleJobRequest) {
@@ -387,6 +405,7 @@ class SubtitleForegroundService : Service() {
                 putExtra(EXTRA_MODEL_ID, request.modelId)
                 putExtra(EXTRA_LANGUAGE_CODE, request.languageCode)
                 putExtra(EXTRA_ENGINE_MODE, request.engineMode.id)
+                putExtra(EXTRA_TRANSLATE_TO_KOREAN, request.translateToKorean)
                 if (!request.targetDirectoryPath.isNullOrBlank()) {
                     putExtra(EXTRA_TARGET_DIR_PATH, request.targetDirectoryPath)
                 }

@@ -9,6 +9,7 @@ import com.whisperplay.core.model.WhisperModelSpec
 import com.whisperplay.core.subtitle.FileSubtitleCache
 import com.whisperplay.core.subtitle.SubtitleExporter
 import com.whisperplay.core.subtitle.SubtitleSegment
+import com.whisperplay.core.translator.SubtitleTranslator
 import com.whisperplay.core.whisper.WhisperEngine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -81,12 +82,24 @@ class SubtitleGenerationOrchestratorTest {
             }
         }
 
+        val fakeTranslator = object : SubtitleTranslator {
+            override suspend fun translateToKorean(
+                segments: List<SubtitleSegment>,
+                sourceLanguageHint: String,
+                onProgress: (Int, String) -> Unit,
+            ): List<SubtitleSegment> {
+                onProgress(100, "한국어 번역 완료")
+                return segments.map { it.copy(text = "한국어:${it.text}") }
+            }
+        }
+
         val orchestrator = SubtitleGenerationOrchestrator(
             audioExtractor = FakeAudioExtractor(),
             modelManager = FakeModelManager(installedFile = modelFile),
             whisperEngine = FakeWhisperEngine(),
             subtitleCache = cache,
             tempDir = tmpDir,
+            subtitleTranslator = fakeTranslator,
             subtitleExporter = fakeExporter,
             scope = TestScope(dispatcher),
             ioDispatcher = dispatcher,
@@ -117,6 +130,7 @@ class SubtitleGenerationOrchestratorTest {
         val completed = state as SubtitleJobState.Completed
         assertEquals(2, completed.segmentCount)
         assertTrue(completed.srtFile.exists())
+        assertTrue(completed.srtFile.readText().contains("한국어:Hello world"))
         assertTrue(cache.hasSubtitle("video2"))
         assertTrue(cache.hasSubtitle("video3"))
         assertEquals(listOf("lesson_ja.mp4", "lesson_en.mp4"), exportedTitles)

@@ -13,6 +13,8 @@ import com.whisperplay.core.subtitle.FileSubtitleCache
 import com.whisperplay.core.subtitle.MediaStoreSubtitleExporter
 import com.whisperplay.core.subtitle.SubtitleCache
 import com.whisperplay.core.subtitle.SubtitleExporter
+import com.whisperplay.core.translator.MlKitKoreanTranslator
+import com.whisperplay.core.translator.SubtitleTranslator
 import com.whisperplay.core.whisper.WhisperCppEngine
 import com.whisperplay.core.whisper.WhisperEngine
 import com.whisperplay.core.worker.SubtitleGenerationOrchestrator
@@ -37,6 +39,8 @@ class AppContainer(application: Application) {
         },
     )
 
+    val subtitleTranslator: SubtitleTranslator = MlKitKoreanTranslator()
+
     val subtitleOrchestrator: SubtitleGenerationOrchestrator = SubtitleGenerationOrchestrator(
         audioExtractor = audioExtractor,
         modelManager = modelManager,
@@ -44,6 +48,7 @@ class AppContainer(application: Application) {
         subtitleCache = subtitleCache,
         tempDir = File(application.cacheDir, "whisper_audio_tmp"),
         senseVoiceEngine = senseVoiceEngine,
+        subtitleTranslator = subtitleTranslator,
         subtitleExporter = subtitleExporter,
     )
 }

@@ -14,6 +14,7 @@ import com.whisperplay.core.subtitle.SrtCodec
 import com.whisperplay.core.subtitle.SubtitleCache
 import com.whisperplay.core.subtitle.SubtitleExporter
 import com.whisperplay.core.subtitle.SubtitleSegment
+import com.whisperplay.core.translator.SubtitleTranslator
 import com.whisperplay.core.whisper.WhisperEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -48,6 +49,14 @@ sealed interface SubtitleJobState {
         val queuedCount: Int = 0,
     ) : SubtitleJobState
 
+    data class Translating(
+        val videoKey: String,
+        val videoTitle: String,
+        val progressPercent: Int,
+        val statusDetail: String = "한국어 번역 중",
+        val queuedCount: Int = 0,
+    ) : SubtitleJobState
+
     data class SavingSrt(
         val videoKey: String,
         val videoTitle: String,
@@ -79,6 +88,7 @@ data class SubtitleJobRequest(
     val modelId: String,
     val languageCode: String,
     val engineMode: SttEngineMode = SttEngineMode.AUTO,
+    val translateToKorean: Boolean = true,
     val targetDirectoryPath: String? = null,
 )
 
@@ -89,6 +99,7 @@ class SubtitleGenerationOrchestrator(
     private val subtitleCache: SubtitleCache,
     private val tempDir: File,
     private val senseVoiceEngine: SenseVoiceEngine? = null,
+    private val subtitleTranslator: SubtitleTranslator? = null,
     private val subtitleExporter: SubtitleExporter? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -170,6 +181,7 @@ class SubtitleGenerationOrchestrator(
         _state.value = when (val cur = _state.value) {
             is SubtitleJobState.ExtractingAudio -> cur.copy(queuedCount = q)
             is SubtitleJobState.Transcribing -> cur.copy(queuedCount = q)
+            is SubtitleJobState.Translating -> cur.copy(queuedCount = q)
             is SubtitleJobState.SavingSrt -> cur.copy(queuedCount = q)
             is SubtitleJobState.Completed -> cur.copy(queuedCount = q)
             is SubtitleJobState.Error -> cur.copy(queuedCount = q)
@@ -370,7 +382,33 @@ class SubtitleGenerationOrchestrator(
                 return
             }
 
-            // Stage 3/3: Save .srt to cache & target video folder
+            // Stage 3a: Optional offline translation to Korean
+            val finalSegments = if (request.translateToKorean && subtitleTranslator != null) {
+                _state.value = SubtitleJobState.Translating(
+                    videoKey = request.videoKey,
+                    videoTitle = request.videoTitle,
+                    progressPercent = 0,
+                    statusDetail = "한국어 번역 준비 중...",
+                    queuedCount = currentQueuedCount(),
+                )
+                subtitleTranslator.translateToKorean(
+                    segments = allSegments,
+                    sourceLanguageHint = request.languageCode,
+                    onProgress = { pct, detail ->
+                        _state.value = SubtitleJobState.Translating(
+                            videoKey = request.videoKey,
+                            videoTitle = request.videoTitle,
+                            progressPercent = pct,
+                            statusDetail = detail,
+                            queuedCount = currentQueuedCount(),
+                        )
+                    },
+                )
+            } else {
+                allSegments
+            }
+
+            // Stage 3b: Save .srt to cache & target video folder
             _state.value = SubtitleJobState.SavingSrt(
                 videoKey = request.videoKey,
                 videoTitle = request.videoTitle,
@@ -378,10 +416,10 @@ class SubtitleGenerationOrchestrator(
             )
 
             val srtFile = withContext(ioDispatcher) {
-                subtitleCache.saveSrt(request.videoKey, allSegments)
+                subtitleCache.saveSrt(request.videoKey, finalSegments)
             }
             val exportedPath = withContext(ioDispatcher) {
-                val srtText = SrtCodec.encode(allSegments)
+                val srtText = SrtCodec.encode(finalSegments)
                 runCatching {
                     subtitleExporter?.exportSrt(
                         videoTitle = request.videoTitle,
@@ -395,7 +433,7 @@ class SubtitleGenerationOrchestrator(
                 videoKey = request.videoKey,
                 videoTitle = request.videoTitle,
                 srtFile = srtFile,
-                segmentCount = allSegments.size,
+                segmentCount = finalSegments.size,
                 exportedPath = exportedPath,
                 engineLabel = engineLabel,
                 queuedCount = currentQueuedCount(),

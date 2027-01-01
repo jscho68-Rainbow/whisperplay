@@ -6,8 +6,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionCode = 7
-val appVersionName = "1.6"
+val appVersionCode = 8
+val appVersionName = "1.7"
 val resolvedAppName = if (appVersionCode == 1) "WhisperPlay" else "WhisperPlay v$appVersionName"
 val resolvedApkBaseName = if (appVersionCode == 1) "WhisperPlay" else "WhisperPlay-v$appVersionName"
 
@@ -80,6 +80,7 @@ dependencies {
     implementation(project(":core:sensevoice"))
     implementation(project(":core:settings"))
     implementation(project(":core:subtitle"))
+    implementation(project(":core:translator"))
     implementation(project(":core:whisper"))
     implementation(project(":core:worker"))
     implementation(project(":feature:library"))
