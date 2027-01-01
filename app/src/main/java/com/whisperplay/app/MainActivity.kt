@@ -32,11 +32,14 @@ import com.whisperplay.core.worker.SubtitleJobRequest
 import com.whisperplay.core.worker.SubtitleJobState
 import com.whisperplay.feature.library.LibraryScreen
 import com.whisperplay.feature.library.LibraryVideoItem
+import com.whisperplay.feature.library.LinkedFolder
 import com.whisperplay.feature.library.VideoMetadataResolver
 import com.whisperplay.feature.player.PlayableVideo
 import com.whisperplay.feature.player.PlayerScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,10 +72,14 @@ private fun WhisperPlayRoot(container: AppContainer) {
     val savedUriStrings by container.settingsRepository.savedVideoUrisFlow.collectAsStateWithLifecycle(
         initialValue = emptyList(),
     )
+    val savedFolderTreeStrings by container.settingsRepository.savedFolderTreeUrisFlow.collectAsStateWithLifecycle(
+        initialValue = emptyList(),
+    )
     val subtitleJobState by container.subtitleOrchestrator.state.collectAsStateWithLifecycle()
     val queuedVideoKeys by container.subtitleOrchestrator.queuedVideoKeys.collectAsStateWithLifecycle()
 
     var videos by remember { mutableStateOf<List<LibraryVideoItem>>(emptyList()) }
+    var linkedFolders by remember { mutableStateOf<List<LinkedFolder>>(emptyList()) }
     var playingIndex by remember { mutableStateOf<Int?>(null) }
     var installedModelIds by remember { mutableStateOf(container.modelManager.installedModelIds()) }
     var downloadState by remember { mutableStateOf<ModelDownloadState>(ModelDownloadState.Idle) }
@@ -88,11 +95,42 @@ private fun WhisperPlayRoot(container: AppContainer) {
         }
     }
 
-    // Restore persisted playlist URIs and sync subtitle cache flags
-    LaunchedEffect(savedUriStrings, subtitleJobState) {
-        videos = savedUriStrings.map { uriStr ->
-            VideoMetadataResolver.fromUri(context, Uri.parse(uriStr), container.subtitleCache)
+    // Restore linked folders + individual files and rescan sibling .srt files when jobs finish
+    LaunchedEffect(savedFolderTreeStrings, savedUriStrings, subtitleJobState) {
+        val (folders, mergedVideos) = withContext(Dispatchers.IO) {
+            val resolvedFolders = savedFolderTreeStrings.map { treeStr ->
+                VideoMetadataResolver.resolveFolder(context, Uri.parse(treeStr))
+            }
+            val folderVideos = savedFolderTreeStrings.flatMap { treeStr ->
+                VideoMetadataResolver.scanFolder(context, Uri.parse(treeStr), container.subtitleCache)
+            }
+            val singleVideos = savedUriStrings.map { uriStr ->
+                VideoMetadataResolver.fromUri(context, Uri.parse(uriStr), container.subtitleCache)
+            }
+            val seen = HashSet<String>()
+            val combined = buildList {
+                for (item in folderVideos + singleVideos) {
+                    if (seen.add(item.key)) add(item)
+                }
+            }
+            resolvedFolders to combined
         }
+        linkedFolders = folders
+        videos = mergedVideos
+    }
+
+    val openFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri: Uri? ->
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        val merged = (savedFolderTreeStrings + treeUri.toString()).distinct()
+        scope.launch { container.settingsRepository.setSavedFolderTreeUris(merged) }
     }
 
     val openVideosLauncher = rememberLauncherForActivityResult(
@@ -123,6 +161,7 @@ private fun WhisperPlayRoot(container: AppContainer) {
                 uri = item.uri,
                 title = item.displayName,
                 srtFile = container.subtitleCache.getCachedSrt(item.key),
+                srtUri = item.siblingSrtUri,
             )
         }
         PlayerScreen(
@@ -135,14 +174,29 @@ private fun WhisperPlayRoot(container: AppContainer) {
     } else {
         LibraryScreen(
             videos = videos,
+            linkedFolders = linkedFolders,
             settings = settings,
             installedModelIds = installedModelIds,
             modelDownloadState = downloadState,
             subtitleJobState = subtitleJobState,
             queuedVideoKeys = queuedVideoKeys,
             onReadSubtitleText = { video ->
-                container.subtitleCache.getCachedSrt(video.key)
+                val cached = container.subtitleCache.getCachedSrt(video.key)
                     ?.let { file -> runCatching { file.readText(Charsets.UTF_8) }.getOrNull() }
+                cached ?: video.siblingSrtUri?.let { srtUri ->
+                    runCatching {
+                        context.contentResolver.openInputStream(srtUri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
+                        }
+                    }.getOrNull()
+                }
+            },
+            onPickFolder = {
+                openFolderLauncher.launch(null)
+            },
+            onRemoveFolder = { folder ->
+                val remaining = savedFolderTreeStrings.filterNot { it == folder.treeUri.toString() }
+                scope.launch { container.settingsRepository.setSavedFolderTreeUris(remaining) }
             },
             onPickVideos = {
                 openVideosLauncher.launch(arrayOf("video/mp4", "video/*"))
@@ -155,6 +209,7 @@ private fun WhisperPlayRoot(container: AppContainer) {
                     videoTitle = video.displayName,
                     modelId = settings.selectedModelId,
                     languageCode = settings.defaultLanguageCode,
+                    parentTreeUriString = video.parentTreeUri?.toString(),
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     ContextCompat.checkSelfPermission(

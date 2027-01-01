@@ -22,14 +22,17 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -66,16 +69,19 @@ import com.whisperplay.core.settings.AppSettings
 import com.whisperplay.core.settings.SupportedLanguages
 import com.whisperplay.core.worker.SubtitleJobState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     videos: List<LibraryVideoItem>,
+    linkedFolders: List<LinkedFolder> = emptyList(),
     settings: AppSettings,
     installedModelIds: Set<String>,
     modelDownloadState: ModelDownloadState,
     subtitleJobState: SubtitleJobState,
     queuedVideoKeys: Set<String> = emptySet(),
     onReadSubtitleText: (LibraryVideoItem) -> String? = { null },
+    onPickFolder: () -> Unit = {},
+    onRemoveFolder: (LinkedFolder) -> Unit = {},
     onPickVideos: () -> Unit,
     onPlayVideo: (Int) -> Unit,
     onGenerateSubtitle: (LibraryVideoItem) -> Unit,
@@ -110,6 +116,9 @@ fun LibraryScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onPickVideos) {
+                        Icon(Icons.Default.Add, contentDescription = "개별 MP4 파일 추가")
+                    }
                     IconButton(onClick = { showSettingsSheet = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "설정 및 모델 관리")
                     }
@@ -118,9 +127,9 @@ fun LibraryScreen(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = onPickVideos,
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("MP4 추가") },
+                onClick = onPickFolder,
+                icon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                text = { Text("폴더 추가") },
             )
         },
     ) { innerPadding ->
@@ -175,6 +184,39 @@ fun LibraryScreen(
                     .padding(horizontal = 16.dp, vertical = 6.dp),
             )
 
+            // Linked folders strip (SRT files are saved directly inside these folders)
+            if (linkedFolders.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    linkedFolders.forEach { folder ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemoveFolder(folder) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "폴더 연결 해제",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("${folder.displayName} (.srt 동일 폴더 저장)") },
+                        )
+                    }
+                }
+            }
+
             if (videos.isEmpty()) {
                 Column(
                     modifier = Modifier
@@ -191,16 +233,22 @@ fun LibraryScreen(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = "재생할 MP4 동영상을 추가해 주세요",
+                        text = "동영상 폴더를 추가해 주세요",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "여러 개를 추가하면 플레이어에서 좌/우 롱 스와이프로 이전·다음 동영상으로 바로 이동할 수 있습니다.",
+                        text = "하단 '폴더 추가'로 동영상 폴더를 선택하면 폴더 안의 MP4가 자동 등록되고, 생성된 자막(.srt)이 동영상과 정확히 같은 폴더에 저장됩니다.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    OutlinedButton(onClick = onPickVideos) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("개별 MP4 파일만 추가")
+                    }
                 }
             } else {
                 LazyColumn(
@@ -228,7 +276,9 @@ fun LibraryScreen(
                             onGenerateSubtitle = { onGenerateSubtitle(video) },
                             onPreviewSubtitle = {
                                 val text = onReadSubtitleText(video) ?: "(자막 내용이 비어 있습니다)"
-                                previewSubtitleDialog = video.displayName to text
+                                val location = video.folderDisplayName?.let { "$it 폴더" }
+                                    ?: "Documents/WhisperPlay"
+                                previewSubtitleDialog = "${video.displayName}\n[$location]" to text
                             },
                             onRemove = { onRemoveVideo(video) },
                         )
@@ -239,7 +289,10 @@ fun LibraryScreen(
     }
 
     if (previewSubtitleDialog != null) {
-        val (title, srtContent) = previewSubtitleDialog!!
+        val (titleWithLoc, srtContent) = previewSubtitleDialog!!
+        val titleParts = titleWithLoc.split("\n", limit = 2)
+        val title = titleParts.firstOrNull().orEmpty()
+        val locLabel = titleParts.getOrNull(1)?.removeSurrounding("[", "]") ?: "Documents/WhisperPlay"
         AlertDialog(
             onDismissRequest = { previewSubtitleDialog = null },
             title = {
@@ -257,7 +310,7 @@ fun LibraryScreen(
                         .verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        text = "저장 위치: 내장 메모리 / Documents / WhisperPlay",
+                        text = "저장 위치: $locLabel",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -328,14 +381,16 @@ private fun VideoCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val sizeText = video.fileSizeBytes?.let { formatBytes(it) } ?: "크기 확인 중"
+                    val folderPrefix = video.folderDisplayName?.let { "$it · " } ?: ""
                     val subStatus = when {
                         isGenerating -> "백그라운드 자막 생성 중..."
                         isQueued -> "자막 생성 대기 중"
+                        video.hasSubtitle && video.folderDisplayName != null -> "자막 준비됨 (동일 폴더 .srt)"
                         video.hasSubtitle -> "자막 준비됨 (Documents/WhisperPlay)"
                         else -> "자막 없음"
                     }
                     Text(
-                        text = "$sizeText · $subStatus",
+                        text = "$folderPrefix$sizeText · $subStatus",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (video.hasSubtitle || isGenerating) {
                             MaterialTheme.colorScheme.primary
@@ -353,12 +408,14 @@ private fun VideoCard(
                         )
                     }
                 }
-                IconButton(onClick = onRemove) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "목록에서 제거",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (video.parentTreeUri == null) {
+                    IconButton(onClick = onRemove) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "목록에서 제거",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 

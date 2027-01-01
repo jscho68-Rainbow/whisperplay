@@ -88,6 +88,7 @@ data class PlayableVideo(
     val uri: Uri,
     val title: String,
     val srtFile: File?,
+    val srtUri: Uri? = null,
 )
 
 private data class DoubleTapFeedback(
@@ -171,15 +172,30 @@ fun PlayerScreen(
         }
     }
 
-    // Load current video and parse local SRT subtitles directly for guaranteed Compose rendering
-    LaunchedEffect(currentVideo.uri, currentVideo.srtFile?.absolutePath, currentVideo.srtFile?.lastModified()) {
+    // Load current video and parse local or sibling-folder SRT subtitles directly for guaranteed Compose rendering
+    LaunchedEffect(
+        currentVideo.uri,
+        currentVideo.srtFile?.absolutePath,
+        currentVideo.srtFile?.lastModified(),
+        currentVideo.srtUri?.toString(),
+    ) {
         val srt = currentVideo.srtFile
-        parsedSubtitles = if (srt != null && srt.exists() && srt.length() > 0L) {
-            withContext(Dispatchers.IO) {
-                runCatching { SrtCodec.decode(srt.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+        val srtUri = currentVideo.srtUri
+        parsedSubtitles = withContext(Dispatchers.IO) {
+            val rawText = when {
+                srt != null && srt.exists() && srt.length() > 0L ->
+                    runCatching { srt.readText(Charsets.UTF_8) }.getOrNull()
+
+                srtUri != null ->
+                    runCatching {
+                        context.contentResolver.openInputStream(srtUri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
+                        }
+                    }.getOrNull()
+
+                else -> null
             }
-        } else {
-            emptyList()
+            if (!rawText.isNullOrBlank()) SrtCodec.decode(rawText) else emptyList()
         }
 
         exoPlayer.setMediaItem(MediaItem.fromUri(currentVideo.uri))

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.map
 interface SettingsRepository {
     val settingsFlow: Flow<AppSettings>
     val savedVideoUrisFlow: Flow<List<String>>
+    val savedFolderTreeUrisFlow: Flow<List<String>>
 
     suspend fun setDoubleTapSeekSeconds(seconds: Int)
     suspend fun setDefaultLanguageCode(code: String)
@@ -21,6 +22,7 @@ interface SettingsRepository {
     suspend fun setSubtitleFontSizeSp(sizeSp: Int)
     suspend fun setSubtitlesEnabledByDefault(enabled: Boolean)
     suspend fun setSavedVideoUris(uris: List<String>)
+    suspend fun setSavedFolderTreeUris(uris: List<String>)
 }
 
 private val Context.whisperPlaySettingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -38,11 +40,20 @@ class DataStoreSettingsRepository(
         val SUBTITLE_FONT_SIZE_SP = intPreferencesKey("subtitle_font_size_sp")
         val SUBTITLES_ENABLED_BY_DEFAULT = booleanPreferencesKey("subtitles_enabled_by_default")
         val SAVED_VIDEO_URIS = stringPreferencesKey("saved_video_uris")
+        val SAVED_FOLDER_TREE_URIS = stringPreferencesKey("saved_folder_tree_uris")
     }
 
     override val savedVideoUrisFlow: Flow<List<String>> =
         context.whisperPlaySettingsDataStore.data.map { prefs ->
             prefs[Keys.SAVED_VIDEO_URIS]
+                ?.split('\n')
+                ?.filter { it.isNotBlank() }
+                ?: emptyList()
+        }
+
+    override val savedFolderTreeUrisFlow: Flow<List<String>> =
+        context.whisperPlaySettingsDataStore.data.map { prefs ->
+            prefs[Keys.SAVED_FOLDER_TREE_URIS]
                 ?.split('\n')
                 ?.filter { it.isNotBlank() }
                 ?: emptyList()
@@ -88,6 +99,12 @@ class DataStoreSettingsRepository(
     override suspend fun setSavedVideoUris(uris: List<String>) {
         context.whisperPlaySettingsDataStore.edit { prefs ->
             prefs[Keys.SAVED_VIDEO_URIS] = uris.distinct().joinToString("\n")
+        }
+    }
+
+    override suspend fun setSavedFolderTreeUris(uris: List<String>) {
+        context.whisperPlaySettingsDataStore.edit { prefs ->
+            prefs[Keys.SAVED_FOLDER_TREE_URIS] = uris.distinct().joinToString("\n")
         }
     }
 }

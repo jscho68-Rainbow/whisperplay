@@ -54,6 +54,7 @@ class SubtitleForegroundService : Service() {
                 val title = intent.getStringExtra(EXTRA_VIDEO_TITLE)
                 val modelId = intent.getStringExtra(EXTRA_MODEL_ID)
                 val languageCode = intent.getStringExtra(EXTRA_LANGUAGE_CODE)
+                val parentTreeUri = intent.getStringExtra(EXTRA_PARENT_TREE_URI)
 
                 if (!uriStr.isNullOrBlank() && !key.isNullOrBlank() && !title.isNullOrBlank() && !modelId.isNullOrBlank()) {
                     startAsForeground(
@@ -71,6 +72,7 @@ class SubtitleForegroundService : Service() {
                             videoTitle = title,
                             modelId = modelId,
                             languageCode = languageCode ?: "auto",
+                            parentTreeUriString = parentTreeUri,
                         ),
                     )
                 } else if (!container.subtitleOrchestrator.isBusy()) {
@@ -306,6 +308,7 @@ class SubtitleForegroundService : Service() {
         private const val EXTRA_VIDEO_TITLE = "video_title"
         private const val EXTRA_MODEL_ID = "model_id"
         private const val EXTRA_LANGUAGE_CODE = "language_code"
+        private const val EXTRA_PARENT_TREE_URI = "parent_tree_uri"
 
         fun enqueue(context: Context, request: SubtitleJobRequest) {
             val intent = Intent(context, SubtitleForegroundService::class.java).apply {
@@ -315,6 +318,9 @@ class SubtitleForegroundService : Service() {
                 putExtra(EXTRA_VIDEO_TITLE, request.videoTitle)
                 putExtra(EXTRA_MODEL_ID, request.modelId)
                 putExtra(EXTRA_LANGUAGE_CODE, request.languageCode)
+                if (!request.parentTreeUriString.isNullOrBlank()) {
+                    putExtra(EXTRA_PARENT_TREE_URI, request.parentTreeUriString)
+                }
             }
             ContextCompat.startForegroundService(context, intent)
         }

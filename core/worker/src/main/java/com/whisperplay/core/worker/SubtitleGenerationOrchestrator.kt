@@ -60,6 +60,7 @@ data class SubtitleJobRequest(
     val videoTitle: String,
     val modelId: String,
     val languageCode: String,
+    val parentTreeUriString: String? = null,
 )
 
 class SubtitleGenerationOrchestrator(
@@ -242,7 +243,13 @@ class SubtitleGenerationOrchestrator(
             }
             val exportedPath = withContext(ioDispatcher) {
                 val srtText = SrtCodec.encode(segments)
-                runCatching { subtitleExporter?.exportSrt(request.videoTitle, srtText) }.getOrNull()
+                runCatching {
+                    subtitleExporter?.exportSrt(
+                        videoTitle = request.videoTitle,
+                        srtContent = srtText,
+                        parentTreeUriString = request.parentTreeUriString,
+                    )
+                }.getOrNull()
             }
 
             _state.value = SubtitleJobState.Completed(

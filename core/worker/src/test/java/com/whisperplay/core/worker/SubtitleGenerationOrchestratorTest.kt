@@ -67,9 +67,17 @@ class SubtitleGenerationOrchestratorTest {
         val tmpDir = tempFolder.newFolder("tmp2")
         val exportedTitles = mutableListOf<String>()
         val fakeExporter = object : SubtitleExporter {
-            override fun exportSrt(videoTitle: String, srtContent: String): String {
+            override fun exportSrt(
+                videoTitle: String,
+                srtContent: String,
+                parentTreeUriString: String?,
+            ): String {
                 exportedTitles.add(videoTitle)
-                return "Documents/WhisperPlay/${videoTitle.substringBeforeLast('.')}.srt"
+                return if (parentTreeUriString != null) {
+                    "Videos/${videoTitle.substringBeforeLast('.')}.srt"
+                } else {
+                    "Documents/WhisperPlay/${videoTitle.substringBeforeLast('.')}.srt"
+                }
             }
         }
 

@@ -23,6 +23,7 @@ android {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.documentfile)
 
     testImplementation(libs.junit)
 }
